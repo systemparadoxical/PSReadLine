@@ -672,8 +672,8 @@ namespace Microsoft.PowerShell
 
             if (textToPaste != null)
             {
+                // Preserve literal tabs. The existing LF-buffer policy is unchanged.
                 textToPaste = textToPaste.Replace("\r", "");
-                textToPaste = textToPaste.Replace("\t", "    ");
                 if (_singleton._visualSelectionCommandCount > 0)
                 {
                     _singleton.GetRegion(out var start, out var length);

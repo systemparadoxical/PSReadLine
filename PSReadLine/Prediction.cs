@@ -105,6 +105,21 @@ namespace Microsoft.PowerShell
         public static void AcceptSuggestion(ConsoleKeyInfo? key = null, object arg = null)
         {
             Prediction prediction = _singleton._prediction;
+            if (prediction.ActiveView is PredictionListView listView && listView.HasActiveSuggestion &&
+                listView.SelectedItemIndex >= 0 && _singleton._visualSelectionCommandCount == 0)
+            {
+                listView.OnSuggestionAccepted();
+                // Further suggestion sessions must not replace this accepted edit.
+                // Preserve the undo record itself (Ctrl+Z still restores original input).
+                if (_singleton._undoEditIndex > 0)
+                {
+                    _singleton._edits[_singleton._undoEditIndex - 1].Replaceable = false;
+                }
+                using var disabled = prediction.DisableScoped();
+                listView.Clear(cursorAtEol: _singleton._current == _singleton._buffer.Length);
+                _singleton.Render();
+                return;
+            }
             if (prediction.ActiveView is PredictionInlineView inlineView && inlineView.HasActiveSuggestion)
             {
                 // Ignore the visual selection.
@@ -183,6 +198,27 @@ namespace Microsoft.PowerShell
         }
 
         /// <summary>
+        /// Delete the currently selected history suggestion from PSReadLine's
+        /// in-memory history and persistent history file.
+        /// </summary>
+        public static void DeleteHistorySuggestion(
+            ConsoleKeyInfo? key = null,
+            object arg = null)
+        {
+            if (
+                _singleton._prediction.ActiveView is PredictionListView listView &&
+                listView.HasActiveSuggestion &&
+                listView.DeleteSelectedHistoryItem(out string replacementText))
+            {
+                _singleton._visualSelectionCommandCount = 0;
+                ReplaceSelection(replacementText);
+                return;
+            }
+
+            Ding();
+        }
+
+        /// <summary>
         /// Show the tooltip of the currently selected list item in the full view.
         /// </summary>
         public static void ShowFullPredictionTooltip(ConsoleKeyInfo? key = null, object arg = null)
@@ -200,6 +236,18 @@ namespace Microsoft.PowerShell
         /// <summary>
         /// Implementation for updating the selected item in list view.
         /// </summary>
+        private static bool UpdateListSelectionForHistory(int numericArg)
+        {
+            if (_singleton._prediction.ActiveView is PredictionListView view && view.HasActiveSuggestion &&
+                !InViCommandMode() && _singleton._current < _singleton._buffer.Length &&
+                _singleton.LineIsMultiLine())
+            {
+                _singleton.MoveToLine(numericArg);
+                return true;
+            }
+            return UpdateListSelection(numericArg);
+        }
+
         private static bool UpdateListSelection(int numericArg)
         {
             if (_singleton._prediction.ActiveView is PredictionListView listView && listView.HasActiveSuggestion)
@@ -460,7 +508,9 @@ namespace Microsoft.PowerShell
                     return;
                 }
 
-                if (!IsPredictionOn || string.IsNullOrWhiteSpace(userInput) || userInput.IndexOf('\n') != -1)
+                bool multiline = userInput != null && userInput.IndexOf('\n') != -1;
+                if (!IsPredictionOn || string.IsNullOrWhiteSpace(userInput) ||
+                    (multiline && (ActiveView is not PredictionListView || !ActiveView.UseHistory)))
                 {
                     ActiveView.Reset();
                     return;
