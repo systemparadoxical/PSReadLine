@@ -9,6 +9,12 @@
     Stops on ambiguous remote divergence or Git conflicts. No automatic merge
     commits, no unqualified force pushes, no terminating running shells.
     Recovery refs and deployment audit are local. Never normalizes line endings.
+    On dev, fetch and fast-forward only; require explicitly committed changes.
+    Dev deployments and history are isolated from the stable module. No history
+    rewrites on dev. Use -Launch to start an isolated interactive test shell.
+.PARAMETER Launch
+    On dev, launch a fresh interactive pwsh with the development module and
+    separate history after successful deployment. Does not load the user profile.
 .PARAMETER NoPush
     Sync, build and deploy without publishing to origin.
 .PARAMETER NoSync
@@ -31,7 +37,8 @@ param(
     [switch] $NoPush,
     [string] $AcceptRemoteCommit,
     [switch] $AdoptExistingModule,
-    [switch] $Rollback
+    [switch] $Rollback,
+    [switch] $Launch
 )
 
 Set-StrictMode -Version Latest
@@ -532,6 +539,31 @@ function Assert-ForkRemote {
     }
 }
 
+function Sync-DevRepository {
+    if (Test-GitOperationInProgress) { throw 'Git operation already in progress.' }
+    if ((Get-GitScalar branch --show-current) -cne 'dev') { throw 'Expected dev branch.' }
+    if (@(Get-WorkingTreeChanges).Count) { throw 'Dev has uncommitted changes. Commit explicitly before building; no automatic staging or amend.' }
+    Assert-ForkRemote
+    if (-not $NoSync) {
+        $null = Ensure-UpstreamRemote
+        Invoke-Git fetch --prune upstream
+        Invoke-Git fetch --no-tags origin '+refs/heads/dev:refs/remotes/origin/dev'
+        $remote = Get-OptionalRef 'refs/remotes/origin/dev'
+        if (-not $remote) { throw 'origin/dev is missing.' }
+        if (Test-Ancestor HEAD $remote) {
+            Invoke-Git merge --ff-only $remote
+        } elseif (-not (Test-Ancestor $remote HEAD)) {
+            throw 'Dev has diverged from origin/dev. Reconcile manually; no automatic rebase or merge.'
+        }
+    } else {
+        $remote = Get-OptionalRef 'refs/remotes/origin/dev'
+    }
+    $upstream = Get-OptionalRef 'refs/remotes/upstream/master'
+    $head = Get-GitScalar rev-parse HEAD
+    Write-SyncLog "Development source: $head; observed upstream: $upstream; origin/dev: $remote"
+    return [pscustomobject]@{ Head = $head; Upstream = $upstream; Remote = $remote }
+}
+
 function Sync-Repository {
     if (Test-GitOperationInProgress) { throw 'Git operation already in progress; resolve or abort it first.' }
     if ((Get-GitScalar -AllowEmpty branch --show-current) -cne 'master') {
@@ -651,6 +683,15 @@ function Publish-Fork($Sync) {
         throw 'Source changed during build; refusing to push.'
     }
     Assert-ForkRemote
+    if ((Get-GitScalar branch --show-current) -cne $Branch) { throw 'Branch changed during build; refusing to push.' }
+    if ($Branch -eq 'dev') {
+        if (-not (Test-Ancestor $Sync.Remote $Sync.Head)) { throw 'Dev push would not be a fast-forward.' }
+        if ($Sync.Head -ne $Sync.Remote) {
+            Invoke-Git push --no-follow-tags origin "$($Sync.Head):refs/heads/dev"
+        }
+        Write-SyncLog 'Dev publish complete; master unchanged.'
+        return
+    }
     if ($Sync.Head -ne $Sync.Remote) {
         Write-SyncLog "Publishing $($Sync.Head) with explicit lease $($Sync.Remote)..."
         Invoke-Git push --no-follow-tags "--force-with-lease=refs/heads/master:$($Sync.Remote)" origin "$($Sync.Head):refs/heads/master"
@@ -915,11 +956,50 @@ function Build-Release($Sdk) {
     Remove-RetiredFiles $BuildDir -Legacy
 }
 
+function Start-DevShell {
+    $manifestPath = Join-Path $InstallDir 'PSReadLine.psd1'
+    $historyPath = Join-Path $StateDir 'history.txt'
+    $exe = (Get-Process -Id $PID).Path
+    $oldManifest = $env:PSRL_DEV_MANIFEST
+    $oldHistory = $env:PSRL_DEV_HISTORY
+    try {
+        $env:PSRL_DEV_MANIFEST = $manifestPath
+        $env:PSRL_DEV_HISTORY = $historyPath
+        & $exe -NoProfile -NoExit -Command @'
+$ErrorActionPreference = 'Stop'
+try {
+    Import-Module -Name $env:PSRL_DEV_MANIFEST -Force -ErrorAction Stop
+    $expected = [IO.Path]::GetFullPath((Join-Path (Split-Path $env:PSRL_DEV_MANIFEST) 'Microsoft.PowerShell.PSReadLine.dll'))
+    if ([Microsoft.PowerShell.PSConsoleReadLine].Assembly.Location -ne $expected) {
+        throw 'Development assembly did not load.'
+    }
+    Set-PSReadLineOption -HistorySavePath $env:PSRL_DEV_HISTORY -PredictionSource History -PredictionViewStyle ListView
+    function global:prompt { "[PSRL DEV] $($executionContext.SessionState.Path.CurrentLocation)> " }
+    Write-Host "Development PSReadLine: $expected" -ForegroundColor Cyan
+} catch { Write-Error $_ -ErrorAction Continue; exit 1 }
+'@
+    } finally {
+        $env:PSRL_DEV_MANIFEST = $oldManifest
+        $env:PSRL_DEV_HISTORY = $oldHistory
+    }
+}
+
 # Main. Lock both the checkout and the destination for cooperating runs. The
 # lock files remain on disk; closing their streams releases the actual lock.
+$Branch = Get-GitScalar -AllowEmpty branch --show-current
+if ($Branch -cnotin 'master','dev') { throw 'Only master and dev are supported.' }
+if ($Launch -and $Branch -ne 'dev') { throw '-Launch is only supported on dev.' }
+if ($Branch -eq 'dev' -and $AcceptRemoteCommit) { throw '-AcceptRemoteCommit is not supported on dev.' }
 $UserModulesDir = Get-UserModuleRoot
-$InstallDir = Join-Path $UserModulesDir 'PSReadLine'
+# A dev shell must not change the stable module root or inherit a dev module
+# search path. Keep the experimental payload outside PSModulePath.
 $StateDir = Join-Path (Split-Path -Parent $UserModulesDir) '.psreadline-sync'
+if ($Branch -eq 'dev') {
+    $StateDir = Join-Path $StateDir 'dev'
+    $InstallDir = Join-Path $StateDir 'module/PSReadLine'
+} else {
+    $InstallDir = Join-Path $UserModulesDir 'PSReadLine'
+}
 $RollbackDir = Join-Path $StateDir 'rollback'
 $JournalPath = Join-Path $StateDir 'deployment-in-progress.json'
 $AuditPath = Join-Path $StateDir 'audit.log'
@@ -929,18 +1009,24 @@ $originalPath = $env:PATH
 $locationPushed = $false
 try {
     if ($NoSync -and $AcceptRemoteCommit) { throw '-AcceptRemoteCommit requires a fresh remote fetch.' }
-    if ($Rollback -and ($Clean -or $NoSync -or $NoPush -or $AcceptRemoteCommit)) {
+    if ($Rollback -and ($Clean -or $NoSync -or $NoPush -or $AcceptRemoteCommit -or $Launch)) {
         throw '-Rollback is a standalone deployment operation.'
     }
     if (-not (Test-Path -LiteralPath (Join-Path $RepoDir '.git'))) {
         throw "Place this script at the root of the PSReadLine checkout: $RepoDir"
     }
-    $gitDir = Get-GitScalar rev-parse --absolute-git-dir
+    $gitDir = Get-GitScalar rev-parse --path-format=absolute --git-common-dir
     $repoLock = [IO.File]::Open((Join-Path $gitDir 'psreadline-sync.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    [IO.Directory]::CreateDirectory($UserModulesDir) | Out-Null
+    if ($Branch -eq 'master') { [IO.Directory]::CreateDirectory($UserModulesDir) | Out-Null }
+    if ($Branch -eq 'dev') {
+        foreach ($dir in @((Split-Path -Parent $StateDir), $StateDir, (Split-Path -Parent $InstallDir))) {
+            $item = Get-Item -LiteralPath $dir -Force -ErrorAction Ignore
+            if ($item -and ($item.LinkType -or -not $item.PSIsContainer)) { throw "Unexpected development directory: $dir" }
+        }
+    }
     [IO.Directory]::CreateDirectory($StateDir) | Out-Null
     $deployLock = [IO.File]::Open((Join-Path $StateDir 'deployment.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    Write-SyncLog "Begin: source=$RepoDir; destination=$InstallDir; NoSync=$NoSync; NoPush=$NoPush; Clean=$Clean; Rollback=$Rollback"
+    Write-SyncLog "Begin: branch=$Branch; source=$RepoDir; destination=$InstallDir; NoSync=$NoSync; NoPush=$NoPush; Clean=$Clean; Rollback=$Rollback"
     if (Test-Path -LiteralPath $JournalPath) {
         throw "An interrupted deployment needs recovery before another update. Inspect $JournalPath and the recovery paths it references. No cleanup attempted."
     }
@@ -958,10 +1044,10 @@ try {
         Write-SyncLog "Rolled back installed module to $($meta.Commit); Git unchanged."
         return
     }
-    $sync = Sync-Repository
+    $sync = if ($Branch -eq 'dev') { Sync-DevRepository } else { Sync-Repository }
     # Break the live build-output link BEFORE compilation. Existing sessions
     # retain their mapped DLL, while fresh sessions can use the independent copy.
-    Migrate-LegacyLink
+    if ($Branch -eq 'master') { Migrate-LegacyLink }
     Assert-InstallDirectory
     Remove-RetiredFiles $InstallDir
     Remove-RetiredFiles $BuildDir -Legacy
@@ -1003,7 +1089,11 @@ try {
     Write-SyncLog "Ready: $InstallDir; source=$($sync.Head); fingerprint=$fingerprint"
     Write-Host "Audit:    $AuditPath"
     Write-Host "Rollback: $RollbackDir"
-    Write-Host 'Existing PowerShell sessions keep their already-loaded assembly. Start a new pwsh to use the replacement.'
+    if ($Branch -eq 'dev') {
+        Write-Host 'Stable installation unchanged. Use -Launch to start a development shell.'
+    } else {
+        Write-Host 'Existing PowerShell sessions keep their already-loaded assembly. Start a new pwsh to use the replacement.'
+    }
 } catch {
     if ($deployLock) { Write-SyncLog "FAILED: $($_.Exception.Message)" }
     throw
@@ -1013,3 +1103,4 @@ try {
     if ($deployLock) { $deployLock.Dispose() }
     if ($repoLock) { $repoLock.Dispose() }
 }
+if ($Launch) { Start-DevShell }
