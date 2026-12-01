@@ -962,25 +962,51 @@ function Start-DevShell {
     $exe = (Get-Process -Id $PID).Path
     $oldManifest = $env:PSRL_DEV_MANIFEST
     $oldHistory = $env:PSRL_DEV_HISTORY
+    $oldOriginalPath = $env:PSRL_DEV_ORIGINAL_MODULE_PATH
+    $oldModulePath = $env:PSModulePath
     try {
         $env:PSRL_DEV_MANIFEST = $manifestPath
         $env:PSRL_DEV_HISTORY = $historyPath
+        $env:PSRL_DEV_ORIGINAL_MODULE_PATH = $oldModulePath
+        # ConsoleHost imports PSReadLine before executing -Command, even with
+        # -NoProfile. Prepend the dev root before starting the process.
+        # Keep the existing paths present so startup does not prepend them again.
+        $env:PSModulePath = @((Split-Path -Parent $InstallDir), $oldModulePath) -join [IO.Path]::PathSeparator
         & $exe -NoProfile -NoExit -Command @'
+$oldErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
 try {
-    Import-Module -Name $env:PSRL_DEV_MANIFEST -Force -ErrorAction Stop
     $expected = [IO.Path]::GetFullPath((Join-Path (Split-Path $env:PSRL_DEV_MANIFEST) 'Microsoft.PowerShell.PSReadLine.dll'))
+    $loaded = @([AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'Microsoft.PowerShell.PSReadLine' })
+    if ($loaded.Count -gt 0 -and ($loaded.Count -ne 1 -or $loaded[0].Location -ne $expected)) {
+        throw "Incorrect PSReadLine loaded at startup: $($loaded.Location -join ', '); expected $expected. PSModulePath=$env:PSModulePath"
+    }
+    if (-not (Get-Module PSReadLine)) {
+        Import-Module -Name $env:PSRL_DEV_MANIFEST -ErrorAction Stop
+    }
     if ([Microsoft.PowerShell.PSConsoleReadLine].Assembly.Location -ne $expected) {
         throw 'Development assembly did not load.'
     }
     Set-PSReadLineOption -HistorySavePath $env:PSRL_DEV_HISTORY -PredictionSource History -PredictionViewStyle ListView
+    if ((Get-PSReadLineOption).HistorySavePath -ne $env:PSRL_DEV_HISTORY) {
+        throw 'Development history isolation failed.'
+    }
+    # Keep the dev module loaded, but do not propagate its discovery path
+    # to ordinary pwsh subprocesses started from the development shell.
+    $env:PSModulePath = $env:PSRL_DEV_ORIGINAL_MODULE_PATH
+    Remove-Item Env:PSRL_DEV_MANIFEST, Env:PSRL_DEV_HISTORY, Env:PSRL_DEV_ORIGINAL_MODULE_PATH -ErrorAction Ignore
     function global:prompt { "[PSRL DEV] $($executionContext.SessionState.Path.CurrentLocation)> " }
     Write-Host "Development PSReadLine: $expected" -ForegroundColor Cyan
+    Write-Host "Development history: $((Get-PSReadLineOption).HistorySavePath)" -ForegroundColor Cyan
 } catch { Write-Error $_ -ErrorAction Continue; exit 1 }
+finally { $ErrorActionPreference = $oldErrorActionPreference }
 '@
+        if ($LASTEXITCODE -ne 0) { throw "Development shell exited with code $LASTEXITCODE." }
     } finally {
+        $env:PSModulePath = $oldModulePath
         $env:PSRL_DEV_MANIFEST = $oldManifest
         $env:PSRL_DEV_HISTORY = $oldHistory
+        $env:PSRL_DEV_ORIGINAL_MODULE_PATH = $oldOriginalPath
     }
 }
 
