@@ -82,11 +82,17 @@ namespace Microsoft.PowerShell
         /// </summary>
         public static void CancelLine(ConsoleKeyInfo? key = null, object arg = null)
         {
+            if (_singleton._queuedKeys.Count > 0 || _singleton._console.KeyAvailable)
+            {
+                _singleton._discardPasteOnNextRead = true;
+            }
+            _singleton._pasteInputPendingAtSubmission = false;
             _singleton.ClearStatusMessage(false);
             _singleton._current = _singleton._buffer.Length;
 
             using var _ = _singleton._prediction.DisableScoped();
             _singleton.Render(force: true);
+            _singleton._prediction.ActiveView.Clear(cursorAtEol: true);
 
             _singleton._console.Write("\x1b[91m^C\x1b[0m");
 
@@ -314,6 +320,13 @@ namespace Microsoft.PowerShell
 
         private bool AcceptLineImpl(bool validate)
         {
+            if (_prediction.ActiveView is PredictionListView list && list.HasActiveSuggestion && list.DeferredSelection)
+            {
+                // Load the full command for review; another Enter executes it.
+                _visualSelectionCommandCount = 0;
+                AcceptSuggestion();
+                return false;
+            }
             using var _ = _prediction.DisableScoped();
 
             ParseInput();
@@ -388,6 +401,7 @@ namespace Microsoft.PowerShell
             // Clear the prediction view if there is one.
             _prediction.ActiveView.Clear(cursorAtEol: true);
 
+            _pasteInputPendingAtSubmission = _queuedKeys.Count > 0 || _console.KeyAvailable;
             _console.Write("\n");
             _inputAccepted = true;
             return true;

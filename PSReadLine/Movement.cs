@@ -14,6 +14,61 @@ namespace Microsoft.PowerShell
         private int _moveToLineCommandCount;
         private int _moveToLineDesiredColumn;
 
+        // A shared boundary predicate makes backward and forward movement exact
+        // inverses at every stop. Whitespace is a run, punctuation is a stop,
+        // identifiers keep underscores, and digit-dot-digit stays together.
+        private static int CursorSegmentClass(string text, int index)
+        {
+            char ch = text[index];
+            if (char.IsWhiteSpace(ch)) return ch == '\n' || ch == '\r' ? 3 : 0;
+            if (ch == '_' || (ch == '.' && index > 0 && index + 1 < text.Length &&
+                char.IsDigit(text[index - 1]) && char.IsDigit(text[index + 1]))) return 1;
+            return char.IsPunctuation(ch) || char.IsSymbol(ch) ? 2 : 1;
+        }
+
+        private static bool IsCursorSegmentBoundary(string text, int index)
+        {
+            if (index <= 0 || index >= text.Length) return true;
+            // Avoid splitting a UTF-16 surrogate pair or a CRLF pair.
+            if ((char.IsHighSurrogate(text[index - 1]) && char.IsLowSurrogate(text[index])) ||
+                (text[index - 1] == '\r' && text[index] == '\n')) return false;
+            var left = CursorSegmentClass(text, index - 1);
+            var right = CursorSegmentClass(text, index);
+            return left != right || left == 2 || left == 3;
+        }
+
+        private static void MoveCursorSegment(int direction, object arg)
+        {
+            if (!TryGetArgAsInt(arg, out var count, 1) || count == 0) return;
+            long remaining = count;
+            if (remaining < 0) { direction = -direction; remaining = -remaining; }
+            string text = _singleton._buffer.ToString();
+            int position = _singleton._current;
+            while (remaining-- > 0)
+            {
+                if ((direction < 0 && position <= 0) || (direction > 0 && position >= text.Length)) break;
+                do { position += direction; }
+                while (!IsCursorSegmentBoundary(text, position));
+            }
+            _singleton.MoveCursor(position);
+        }
+
+        /// <summary>Move to the previous punctuation/word/whitespace boundary.</summary>
+        public static void BackwardSegment(ConsoleKeyInfo? key = null, object arg = null)
+            => MoveCursorSegment(-1, arg);
+
+        /// <summary>Move to the next punctuation/word/whitespace boundary.</summary>
+        public static void NextSegment(ConsoleKeyInfo? key = null, object arg = null)
+            => MoveCursorSegment(1, arg);
+
+        /// <summary>Extend the selection to the previous segment boundary.</summary>
+        public static void SelectBackwardSegment(ConsoleKeyInfo? key = null, object arg = null)
+            => _singleton.VisualSelectionCommon(() => MoveCursorSegment(-1, arg));
+
+        /// <summary>Extend the selection to the next segment boundary.</summary>
+        public static void SelectNextSegment(ConsoleKeyInfo? key = null, object arg = null)
+            => _singleton.VisualSelectionCommon(() => MoveCursorSegment(1, arg));
+
         /// <summary>
         /// If the input has multiple lines, move to the end of the current line,
         /// or if already at the end of the line, move to the end of the input.

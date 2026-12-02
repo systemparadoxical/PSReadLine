@@ -604,6 +604,7 @@ namespace Microsoft.PowerShell
         public static PSKeyInfo ShiftInsert         = Shift(ConsoleKey.Insert);
 
         public static PSKeyInfo CtrlShiftC          = Ctrl('C'); // !Linux
+        public static PSKeyInfo CtrlShiftV          = Ctrl('V'); // Requires terminal support for distinct chord.
         public static PSKeyInfo CtrlShiftEnter      = CtrlShift(ConsoleKey.Enter);
         public static PSKeyInfo CtrlShiftLeftArrow  = CtrlShift(ConsoleKey.LeftArrow);
         public static PSKeyInfo CtrlShiftRightArrow = CtrlShift(ConsoleKey.RightArrow);

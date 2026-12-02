@@ -91,7 +91,82 @@ namespace Microsoft.PowerShell
             return runspace?.ConnectionInfo != null;
         }
 
+        // Unframed terminal input has no reliable paste boundary. If cancellation
+        // or a failed submission occurs with typeahead, discard the remaining
+        // burst rather than allowing subsequent Enter keys to execute it.
+        private bool _pasteInputPendingAtSubmission;
+        private volatile bool _discardPasteOnNextRead;
+        private bool _prioritizedPasteCancel;
+        private const int PasteCancellationQuietMilliseconds = 150;
+
+        private void DrainCancelledPaste()
+        {
+            _queuedKeys.Clear();
+            var quiet = Stopwatch.StartNew();
+            while (true)
+            {
+                if (_closingWaitHandle.WaitOne(0) || _cancelReadCancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                bool consumed = false;
+                if (_console.KeyAvailable)
+                {
+                    _charMap.ProcessKey(_console.ReadKey());
+                    consumed = true;
+                }
+                while (_charMap.KeyAvailable)
+                {
+                    _charMap.ReadKey();
+                    consumed = true;
+                }
+
+                if (consumed || _charMap.InEscapeSequence)
+                {
+                    quiet.Restart();
+                }
+                else if (quiet.ElapsedMilliseconds >= PasteCancellationQuietMilliseconds)
+                {
+                    return;
+                }
+
+                if (!consumed)
+                {
+                    Thread.Sleep(5);
+                }
+            }
+        }
+
         private void ReadOneOrMoreKeys()
+        {
+            _prioritizedPasteCancel = false;
+            if (_discardPasteOnNextRead)
+            {
+                _discardPasteOnNextRead = false;
+                DrainCancelledPaste();
+                if (_closingWaitHandle.WaitOne(0) || _cancelReadCancellationToken.IsCancellationRequested)
+                {
+                    // ReadKey expects a dummy key when the host cancels its read.
+                    _queuedKeys.Enqueue(Keys.CtrlC);
+                    return;
+                }
+            }
+
+            ReadOneOrMoreKeysCore();
+
+            // Ctrl+C must not wait behind already decoded pasted Enter keys.
+            // Ordinary Ctrl+C (no typeahead) retains its usual key binding.
+            if ((_queuedKeys.Count > 1 || _console.KeyAvailable) &&
+                _queuedKeys.Any(k => k.Equals(Keys.CtrlC)))
+            {
+                DrainCancelledPaste();
+                _prioritizedPasteCancel = true;
+                _queuedKeys.Enqueue(Keys.CtrlC);
+            }
+        }
+
+        private void ReadOneOrMoreKeysCore()
         {
             _readkeyStopwatch.Restart();
             while (_console.KeyAvailable)
@@ -409,6 +484,15 @@ namespace Microsoft.PowerShell
                 catch {}
             }
 
+            // A command interrupted by the host may never deliver Ctrl+C to
+            // PSReadLine itself. Fail closed when a submission with pending
+            // typeahead reports failure. A null status is not evidence of failure.
+            if (_singleton._pasteInputPendingAtSubmission && lastRunStatus == false)
+            {
+                _singleton._discardPasteOnNextRead = true;
+            }
+            _singleton._pasteInputPendingAtSubmission = false;
+
             if (lastRunStatus.HasValue)
             {
                 _singleton.ReportExecutionStatus(lastRunStatus.Value);
@@ -557,7 +641,15 @@ namespace Microsoft.PowerShell
                 try
                 {
                     var key = ReadKey();
-                    ProcessOneKey(key, _dispatchTable, ignoreIfNoAction: false, arg: null);
+                    if (_prioritizedPasteCancel && key.Equals(Keys.CtrlC))
+                    {
+                        _prioritizedPasteCancel = false;
+                        CancelLine();
+                    }
+                    else
+                    {
+                        ProcessOneKey(key, _dispatchTable, ignoreIfNoAction: false, arg: null);
+                    }
                 }
                 catch (LineAcceptedException)
                 {

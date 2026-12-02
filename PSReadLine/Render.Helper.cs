@@ -24,8 +24,14 @@ namespace Microsoft.PowerShell
             var savedCursorLeft = _console.CursorLeft;
             var savedCursorTop = _console.CursorTop;
 
-            _console.SetCursorPosition(left: 0, top);
-            WriteBlankLines(count);
+            // Erase addressable rows without emitting scrolling newlines.
+            int start = Math.Max(0, top);
+            int end = (int)Math.Min(_console.BufferHeight, (long)top + count);
+            for (int row = start; row < end; row++)
+            {
+                _console.SetCursorPosition(left: 0, top: row);
+                _console.BlankRestOfLine();
+            }
             _console.SetCursorPosition(savedCursorLeft, savedCursorTop);
         }
 
