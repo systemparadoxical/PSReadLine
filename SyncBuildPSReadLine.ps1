@@ -12,6 +12,8 @@
     On dev, fetch and fast-forward only; require explicitly committed changes.
     Dev deployments and history are isolated from the stable module. No history
     rewrites on dev. Use -Launch to start an isolated interactive test shell.
+    If synchronization changes this script, release locks and reinvoke the
+    updated script with the original arguments before building or launching.
 .PARAMETER Launch
     On dev, launch a fresh interactive pwsh with the development module and
     separate history after successful deployment. Does not load the user profile.
@@ -38,7 +40,10 @@ param(
     [string] $AcceptRemoteCommit,
     [switch] $AdoptExistingModule,
     [switch] $Rollback,
-    [switch] $Launch
+    [switch] $Launch,
+    [Parameter(DontShow)]
+    [ValidateRange(0, 3)]
+    [int] $ReloadDepth = 0
 )
 
 Set-StrictMode -Version Latest
@@ -53,6 +58,10 @@ $RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewG
 $MarkerName = '.psreadline-sync.json'
 $RetiredPattern = '\.psrl-retired-[0-9a-f]{32}$'
 $AuditPath = $null
+$scriptPath = $PSCommandPath
+$scriptHash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
+$reloadArguments = @{} + $PSBoundParameters
+$reload = $false
 
 function Get-NormalizedPath
 {
@@ -1071,54 +1080,66 @@ try {
         return
     }
     $sync = if ($Branch -eq 'dev') { Sync-DevRepository } else { Sync-Repository }
-    # Break the live build-output link BEFORE compilation. Existing sessions
-    # retain their mapped DLL, while fresh sessions can use the independent copy.
-    if ($Branch -eq 'master') { Migrate-LegacyLink }
-    Assert-InstallDirectory
-    Remove-RetiredFiles $InstallDir
-    Remove-RetiredFiles $BuildDir -Legacy
-    Push-Location $RepoDir
-    $locationPushed = $true
-    $sdk = Select-DotnetHost
-    $identity = [ordered]@{
-        Commit = $sync.Head
-        SDK = $sdk.Version
-        SDKPath = $sdk.Path
-        Configuration = 'Release'
-        Platform = [Runtime.InteropServices.RuntimeInformation]::OSDescription
-        Architecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
-        PowerShell = $PSVersionTable.PSVersion.ToString()
-    }
-    $fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-        [Text.Encoding]::UTF8.GetBytes(($identity | ConvertTo-Json -Compress))))
-    $current = $null
-    if (Test-Path -LiteralPath $InstallDir -PathType Container) { $current = Read-DeploymentMarker $InstallDir }
-    if (-not $Clean -and $current -and $current.Fingerprint -eq $fingerprint -and (Test-PayloadHashes $InstallDir $current.Hashes)) {
-        Write-SyncLog "Installed payload already matches source and toolchain fingerprint $fingerprint; skipping build and deployment."
+    # A script already executing in PowerShell retains its parsed source even
+    # when Git updates the file on disk. Never build or launch from stale code.
+    $newScriptHash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash
+    if ($newScriptHash -cne $scriptHash) {
+        if ($ReloadDepth -ge 3) { throw 'Script changed repeatedly during sync; refusing further automatic reloads.' }
+        if ((Get-GitScalar branch --show-current) -cne $Branch) { throw 'Branch changed during sync; refusing to reload.' }
+        Write-SyncLog "Script changed during synchronization: $scriptHash -> $newScriptHash"
+        Write-SyncLog "Reinvoking updated script at $($sync.Head) after releasing locks."
+        $reloadArguments['ReloadDepth'] = $ReloadDepth + 1
+        $reload = $true
     } else {
-        Build-Release $sdk
-        if ((Get-GitScalar rev-parse HEAD) -ne $sync.Head -or @(Get-WorkingTreeChanges).Count) {
-            throw 'Source changed during build; refusing to deploy or push.'
+        # Break the live build-output link BEFORE compilation. Existing sessions
+        # retain their mapped DLL, while fresh sessions can use the independent copy.
+        if ($Branch -eq 'master') { Migrate-LegacyLink }
+        Assert-InstallDirectory
+        Remove-RetiredFiles $InstallDir
+        Remove-RetiredFiles $BuildDir -Legacy
+        Push-Location $RepoDir
+        $locationPushed = $true
+        $sdk = Select-DotnetHost
+        $identity = [ordered]@{
+            Commit = $sync.Head
+            SDK = $sdk.Version
+            SDKPath = $sdk.Path
+            Configuration = 'Release'
+            Platform = [Runtime.InteropServices.RuntimeInformation]::OSDescription
+            Architecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+            PowerShell = $PSVersionTable.PSVersion.ToString()
         }
-        $stage = Get-NewStage 'stage'
-        Copy-Payload $BuildDir $stage
-        $meta = [ordered]@{
-            Schema = 1; Fingerprint = $fingerprint; Commit = $sync.Head; Upstream = $sync.Upstream
-            BuiltUtc = [DateTime]::UtcNow.ToString('o'); Toolchain = $identity
-            Hashes = (Get-PayloadHashes $stage)
+        $fingerprint = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes(($identity | ConvertTo-Json -Compress))))
+        $current = $null
+        if (Test-Path -LiteralPath $InstallDir -PathType Container) { $current = Read-DeploymentMarker $InstallDir }
+        if (-not $Clean -and $current -and $current.Fingerprint -eq $fingerprint -and (Test-PayloadHashes $InstallDir $current.Hashes)) {
+            Write-SyncLog "Installed payload already matches source and toolchain fingerprint $fingerprint; skipping build and deployment."
+        } else {
+            Build-Release $sdk
+            if ((Get-GitScalar rev-parse HEAD) -ne $sync.Head -or @(Get-WorkingTreeChanges).Count) {
+                throw 'Source changed during build; refusing to deploy or push.'
+            }
+            $stage = Get-NewStage 'stage'
+            Copy-Payload $BuildDir $stage
+            $meta = [ordered]@{
+                Schema = 1; Fingerprint = $fingerprint; Commit = $sync.Head; Upstream = $sync.Upstream
+                BuiltUtc = [DateTime]::UtcNow.ToString('o'); Toolchain = $identity
+                Hashes = (Get-PayloadHashes $stage)
+            }
+            $meta | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $stage $MarkerName) -Encoding utf8
+            Test-ModuleImport $stage
+            Install-Payload $stage
         }
-        $meta | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $stage $MarkerName) -Encoding utf8
-        Test-ModuleImport $stage
-        Install-Payload $stage
-    }
-    Publish-Fork $sync
-    Write-SyncLog "Ready: $InstallDir; source=$($sync.Head); fingerprint=$fingerprint"
-    Write-Host "Audit:    $AuditPath"
-    Write-Host "Rollback: $RollbackDir"
-    if ($Branch -eq 'dev') {
-        Write-Host 'Stable installation unchanged. Use -Launch to start a development shell.'
-    } else {
-        Write-Host 'Existing PowerShell sessions keep their already-loaded assembly. Start a new pwsh to use the replacement.'
+        Publish-Fork $sync
+        Write-SyncLog "Ready: $InstallDir; source=$($sync.Head); fingerprint=$fingerprint"
+        Write-Host "Audit:    $AuditPath"
+        Write-Host "Rollback: $RollbackDir"
+        if ($Branch -eq 'dev') {
+            Write-Host 'Stable installation unchanged. Use -Launch to start a development shell.'
+        } else {
+            Write-Host 'Existing PowerShell sessions keep their already-loaded assembly. Start a new pwsh to use the replacement.'
+        }
     }
 } catch {
     if ($deployLock) { Write-SyncLog "FAILED: $($_.Exception.Message)" }
@@ -1128,5 +1149,11 @@ try {
     $env:PATH = $originalPath
     if ($deployLock) { $deployLock.Dispose() }
     if ($repoLock) { $repoLock.Dispose() }
+}
+if ($reload) {
+    # The finally block above has restored PATH/location and released both locks.
+    # Invoke in a new script scope so PowerShell parses the new on-disk source.
+    & $scriptPath @reloadArguments
+    return
 }
 if ($Launch) { Start-DevShell }
