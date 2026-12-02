@@ -231,6 +231,8 @@ namespace Microsoft.PowerShell
             private bool _renderFromSelected;
             // Indicates a navigation update within the list view is pending.
             private bool _updatePending;
+            internal bool DeferredSelection { get; set; }
+            internal string OriginalInput => _inputText;
 
             // The max list height to be used for rendering, which is auto-adjusted based on terminal height.
             private int _maxViewHeight;
@@ -333,12 +335,20 @@ namespace Microsoft.PowerShell
                 var console = _singleton._console;
                 int maxListWidth = console.WindowWidth;
 
-                // Use every visible row below the input, reserving one row for list metadata.
+                // Do not let negative coordinates inflate the available space.
                 int inputBottom = _singleton.EndOfBufferPosition().Y;
-                int windowBottom = console.WindowTop + console.WindowHeight - 1;
-                int maxListHeight = Math.Max(1, windowBottom - inputBottom - 1);
-
-                return (maxListWidth, maxListHeight, TooltipMaxHeight, false);
+                int windowBottom = Math.Min(console.BufferHeight - 1, console.WindowTop + console.WindowHeight - 1);
+                int inputRows = Math.Max(1, inputBottom - _singleton._initialY + 1);
+                int capacity = Math.Max(0, Math.Min(console.WindowHeight, console.BufferHeight) - inputRows - 2);
+                int available = Math.Min(capacity, Math.Max(1, windowBottom - inputBottom - 1));
+                int tooltipHeight = 0;
+                if (_singleton._options.ShowToolTips && _selectedIndex >= 0 &&
+                    _listItems != null && _selectedIndex < _listItems.Count &&
+                    !string.IsNullOrWhiteSpace(_listItems[_selectedIndex].ToolTip))
+                {
+                    tooltipHeight = Math.Min(TooltipMaxHeight, Math.Max(0, available - 1));
+                }
+                return (maxListWidth, Math.Min(ListMaxCount, available - tooltipHeight), tooltipHeight, false);
             }
 
             /// <summary>
@@ -384,6 +394,7 @@ namespace Microsoft.PowerShell
                 _inputText = userInput;
                 // Reset the list item selection.
                 _selectedIndex = -1;
+                DeferredSelection = false;
                 // Refresh the list view width and height in case the terminal was resized.
                 (_listViewWidth, _maxViewHeight, _maxTooltipHeight, _checkOnHeight) = RefreshMaxViewSize();
 
@@ -632,6 +643,20 @@ namespace Microsoft.PowerShell
                 // ListView geometry for every render.
                 (_listViewWidth, _maxViewHeight, _maxTooltipHeight, _checkOnHeight) = RefreshMaxViewSize();
 
+                if (_maxViewHeight == 0 || _singleton._statusLinePrompt != null)
+                {
+                    if (DeferredSelection)
+                    {
+                        _listViewHeight = _tooltipHeight = 0;
+                        _updatePending = false;
+                    }
+                    else
+                    {
+                        Reset();
+                    }
+                    return;
+                }
+
                 if (_warnAboutSize || (_checkOnHeight && HeightIsTooSmall()))
                 {
                     _warningPrinted = true;
@@ -698,10 +723,10 @@ namespace Microsoft.PowerShell
                         }
                     }
 
-                    _listViewHeight = _listViewEnd - _listViewTop;
-                    _tooltipHeight = 0;
                 }
 
+                _listViewHeight = _listViewEnd - _listViewTop;
+                _tooltipHeight = 0;
                 int commandLineCountWidth = 1;
                 int commandLengthWidth = 1;
                 for (int i = _listViewTop; i < _listViewEnd; i++)
@@ -727,7 +752,7 @@ namespace Microsoft.PowerShell
                             commandLineCountWidth,
                             commandLengthWidth));
 
-                    if (_singleton._options.ShowToolTips && itemSelected && !string.IsNullOrWhiteSpace(entry.ToolTip))
+                    if (_maxTooltipHeight > 0 && _singleton._options.ShowToolTips && itemSelected && !string.IsNullOrWhiteSpace(entry.ToolTip))
                     {
                         _tooltipHeight = RenderTooltip(entry.ToolTip, consoleBufferLines, ref currentLogicalLine);
                     }
@@ -802,6 +827,12 @@ namespace Microsoft.PowerShell
                     .Append(_listItems.Count)
                     .Append("> ln/ch")
                     .Append(VTColorUtils.AnsiReset);
+
+                if (DeferredSelection)
+                {
+                    buffer.Append(" [Right/Enter: edit]");
+                    return;
+                }
 
                 if (_listViewWidth < 72)
                 {
@@ -1126,8 +1157,11 @@ namespace Microsoft.PowerShell
                     ? _singleton._console.CursorTop
                     : _singleton.EndOfBufferPosition().Y;
 
+                if (_warningPrinted || _listViewHeight > 0)
+                {
+                    _singleton.WriteBlankLines(top + 1, listHeight + 1 /* plus 1 to include the metadata line */);
+                }
                 _warningPrinted = false;
-                _singleton.WriteBlankLines(top + 1, listHeight + 1 /* plus 1 to include the metadata line */);
                 Reset();
             }
 
@@ -1144,6 +1178,7 @@ namespace Microsoft.PowerShell
                 _listViewWidth = _listViewHeight = _tooltipHeight = -1;
                 _listViewTop = _listViewEnd = _selectedIndex = -1;
                 _warnAboutSize = _checkOnHeight = _updatePending = _renderFromSelected = false;
+                DeferredSelection = false;
             }
 
             private void RebuildSources()

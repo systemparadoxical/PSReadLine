@@ -127,12 +127,7 @@ namespace Microsoft.PowerShell
             /// </summary>
             private static string FlattenForDisplay(string text, int matchIndex, out int displayMatchIndex)
             {
-                if (text.IndexOfAny(new[] { '\r', '\n' }) is -1)
-                {
-                    displayMatchIndex = matchIndex;
-                    return text;
-                }
-
+                // History is data, not raw terminal control output.
                 var display = new StringBuilder(text.Length);
                 displayMatchIndex = matchIndex < 0 ? -1 : 0;
 
@@ -156,6 +151,11 @@ namespace Microsoft.PowerShell
                     else if (ch == '\n')
                     {
                         display.Append(NewLineSentinel);
+                    }
+                    else if (char.IsControl(ch))
+                    {
+                        display.Append(ch < 32 ? (char)('\u2400' + ch) :
+                            ch == 127 ? '\u2421' : '\uFFFD');
                     }
                     else
                     {

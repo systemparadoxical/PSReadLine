@@ -3,6 +3,7 @@ Copyright (c) Microsoft Corporation.  All rights reserved.
 --********************************************************************/
 
 using System;
+using System.Text;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -108,16 +109,21 @@ namespace Microsoft.PowerShell
             if (prediction.ActiveView is PredictionListView listView && listView.HasActiveSuggestion &&
                 listView.SelectedItemIndex >= 0 && _singleton._visualSelectionCommandCount == 0)
             {
+                string deferredText = listView.DeferredSelection ? listView.SelectedItemText : null;
                 listView.OnSuggestionAccepted();
+                using var disabled = prediction.DisableScoped();
+                listView.Clear(cursorAtEol: _singleton._current == _singleton._buffer.Length);
+                if (deferredText != null)
+                {
+                    ReplaceSelection(deferredText, materialize: true);
+                }
                 // Further suggestion sessions must not replace this accepted edit.
                 // Preserve the undo record itself (Ctrl+Z still restores original input).
                 if (_singleton._undoEditIndex > 0)
                 {
                     _singleton._edits[_singleton._undoEditIndex - 1].Replaceable = false;
                 }
-                using var disabled = prediction.DisableScoped();
-                listView.Clear(cursorAtEol: _singleton._current == _singleton._buffer.Length);
-                _singleton.Render();
+                _singleton.Render(force: true);
                 return;
             }
             if (prediction.ActiveView is PredictionInlineView inlineView && inlineView.HasActiveSuggestion)
@@ -306,8 +312,33 @@ namespace Microsoft.PowerShell
         /// to override the previous update in the undo/redo stack, so that 'undo' always get back to the
         /// original user input that triggers the current list view.
         /// </summary>
-        private static void ReplaceSelection(string selectedItemText)
+        private static void ReplaceSelection(string selectedItemText, bool materialize = false)
         {
+            if (!materialize && _singleton._prediction.ActiveView is PredictionListView view &&
+                view.HasActiveSuggestion && view.SelectedItemIndex >= 0)
+            {
+                // A speculative selection must not scroll the prompt offscreen.
+                var console = _singleton._console;
+                var candidate = new StringBuilder(selectedItemText);
+                int candidateBottom = _singleton.ConvertOffsetToPoint(candidate.Length, candidate).Y;
+                var original = new StringBuilder(view.OriginalInput);
+                int originalBottom = _singleton.ConvertOffsetToPoint(original.Length, original).Y;
+                int windowBottom = Math.Min(console.BufferHeight - 1, console.WindowTop + console.WindowHeight - 1);
+                int inputRows = candidateBottom - _singleton._initialY + 1;
+                view.DeferredSelection =
+                    _singleton._initialY < console.WindowTop ||
+                    inputRows > Math.Min(console.WindowHeight, console.BufferHeight) - 3 ||
+                    candidateBottom > Math.Max(originalBottom, windowBottom - 3);
+                if (view.DeferredSelection)
+                {
+                    selectedItemText = view.OriginalInput;
+                }
+            }
+            else if (_singleton._prediction.ActiveView is PredictionListView list)
+            {
+                list.DeferredSelection = false;
+            }
+
             var insertStringItem = EditItemInsertString.Create(selectedItemText, position: 0);
             insertStringItem.Replaceable = true;
 

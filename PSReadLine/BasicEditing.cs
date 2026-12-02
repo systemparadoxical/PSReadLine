@@ -320,6 +320,13 @@ namespace Microsoft.PowerShell
 
         private bool AcceptLineImpl(bool validate)
         {
+            if (_prediction.ActiveView is PredictionListView list && list.HasActiveSuggestion && list.DeferredSelection)
+            {
+                // Load the full command for review; another Enter executes it.
+                _visualSelectionCommandCount = 0;
+                AcceptSuggestion();
+                return false;
+            }
             using var _ = _prediction.DisableScoped();
 
             ParseInput();

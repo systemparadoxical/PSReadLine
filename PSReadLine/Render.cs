@@ -926,6 +926,16 @@ namespace Microsoft.PowerShell
             // Change the prompt color if the parsing error state changed.
             bool cursorMovedToInitialPos = RenderErrorPrompt(renderData, defaultColor);
 
+            // Erase obsolete physical rows before rendering, while the old
+            // coordinates are meaningful. Never scroll merely to clear rows.
+            int oldRows = 0, newRows = 0;
+            foreach (var line in _previousRender.lines)
+                oldRows += line.PhysicalLineCount(bufferWidth, _initialX, out _);
+            foreach (var line in renderData.lines)
+                newRows += line.PhysicalLineCount(bufferWidth, _initialX, out _);
+            if (oldRows > newRows)
+                WriteBlankLines(_initialY + newRows, oldRows - newRows);
+
             // Calculate what to render and where to start the rendering.
             CalculateWhereAndWhatToRender(cursorMovedToInitialPos, renderData, out LineInfoForRendering lineInfoForRendering);
 
@@ -997,42 +1007,6 @@ namespace Microsoft.PowerShell
 
             UpdateColorsIfNecessary(defaultColor);
 
-            // The last logical line is shorter than our previous render? Clear them.
-            for (int currentLines = physicalLine; currentLines < previousPhysicalLine;)
-            {
-                _console.SetCursorPosition(0, _initialY + currentLines);
-
-                currentLines++;
-                if (currentLines == previousPhysicalLine)
-                {
-                    _console.Write(Spaces(lenPrevLastLine));
-                }
-                else
-                {
-                    _console.BlankRestOfLine();
-                }
-            }
-
-            // Fewer logical lines than our previous render? Clear them.
-            for (int line = previousLogicalLine; line < previousRenderLines.Length; line++)
-            {
-                if (line > previousLogicalLine || logicalLineStartIndex < renderLines.Length)
-                {
-                    // For the first of the remaining previous logical lines, if we didn't actually
-                    // render anything for the current logical lines, then the cursor is already at
-                    // the beginning of the right physical line that should be cleared, and thus no
-                    // need to write a new line in such case.
-                    // In other cases, we need to write a new line to get the cursor to the correct
-                    // physical line.
-
-                    _console.Write("\n");
-                }
-
-                // No need to write new line if all we need is to clear the extra previous render.
-                int lineCount = previousRenderLines[line].PhysicalLineCount(bufferWidth, _initialX, out _);
-                WriteBlankLines(lineCount);
-            }
-
             // If we counted pseudo physical lines, deduct them to get the real physical line counts
             // before updating '_initialY'.
             physicalLine -= pseudoPhysicalLineOffset;
@@ -1101,10 +1075,14 @@ namespace Microsoft.PowerShell
                 // First update '_current' to the index of the first character that appears on the line 0,
                 // then we call 'ConvertOffsetToPoint' again to get the right cursor position to use.
                 point.X = point.Y = 0;
-                _current = ConvertLineAndColumnToOffset(point);
+                int visibleOffset = ConvertLineAndColumnToOffset(point);
+                // The inverse lookup can return -1 for an offscreen origin.
+                _current = visibleOffset >= 0 ? visibleOffset : _buffer.Length;
                 point = ConvertOffsetToPoint(_current);
             }
 
+            point.Y = Math.Clamp(point.Y, 0, bufferHeight - 1);
+            point.X = Math.Clamp(point.X, 0, bufferWidth - 1);
             _console.SetCursorPosition(point.X, point.Y);
             _console.CursorVisible = true;
 
@@ -1366,6 +1344,7 @@ namespace Microsoft.PowerShell
             // This lets us re-use the logic in the screen reader rendering implementation
             // where the status line is added to the buffer without modifying the local state.
             buffer ??= _buffer;
+            offset = Math.Clamp(offset, 0, buffer.Length);
 
             int x = _initialX;
             int y = _initialY;

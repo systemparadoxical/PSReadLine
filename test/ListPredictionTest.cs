@@ -57,6 +57,24 @@ namespace Test
         }
 
         [SkippableFact]
+        public void List_OversizedHistorySelectionDoesNotMaterializeWhileBrowsing()
+        {
+            Skip.If(ScreenReaderModeEnabled, "List view is not supported in screen reader mode.");
+            TestSetup(KeyMode.Cmd);
+            using var disp = SetPrediction(PredictionSource.History, PredictionViewStyle.ListView);
+            string large = "set-long" + string.Concat(System.Linq.Enumerable.Repeat("\n# preview", _console.WindowHeight + 10));
+            SetHistory("set-short", large);
+            Test(string.Empty, Keys(
+                "set", _.DownArrow,
+                CheckThat(() => AssertLineIs("set")),
+                _.DownArrow,
+                CheckThat(() => AssertLineIs("set-short")),
+                _.UpArrow,
+                CheckThat(() => AssertLineIs("set")),
+                _.Ctrl_c, InputAcceptedNow));
+        }
+
+        [SkippableFact]
         public void List_RenderSuggestion_NoMatching_DefaultUpArrowDownArrow()
         {
             TestSetup(KeyMode.Cmd);
