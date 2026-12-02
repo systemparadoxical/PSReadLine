@@ -14,6 +14,12 @@
     rewrites on dev. Use -Launch to start an isolated interactive test shell.
     If synchronization changes this script, release locks and reinvoke the
     updated script with the original arguments before building or launching.
+.PARAMETER Promote
+    From dev, explicitly publish the currently deployed, reviewed development
+    commit as one customization commit atop official upstream/master.
+    Does not change either checkout or deploy the stable module. Requires a
+    clean dev checkout, matching origin/dev and validated dev payload.
+    Stops if master has independent changes or upstream advanced.
 .PARAMETER Launch
     On dev, launch a fresh interactive pwsh with the development module and
     separate history after successful deployment. Does not load the user profile.
@@ -41,6 +47,7 @@ param(
     [switch] $AdoptExistingModule,
     [switch] $Rollback,
     [switch] $Launch,
+    [switch] $Promote,
     [Parameter(DontShow)]
     [ValidateRange(0, 3)]
     [int] $ReloadDepth = 0
@@ -548,6 +555,84 @@ function Assert-ForkRemote {
     }
 }
 
+function Publish-DevToStable {
+    if ($Branch -cne 'dev') { throw 'Promotion is only supported from dev.' }
+    if (Test-GitOperationInProgress) { throw 'Resolve the Git operation before promotion.' }
+    if (@(Get-WorkingTreeChanges).Count) { throw 'Promotion requires a clean dev checkout.' }
+    Assert-ForkRemote
+    $null = Ensure-UpstreamRemote
+    Invoke-Git fetch --prune upstream
+    Invoke-Git fetch --no-tags origin '+refs/heads/dev:refs/remotes/origin/dev' '+refs/heads/master:refs/remotes/origin/master'
+    $head = Get-GitScalar rev-parse HEAD
+    $remoteDev = Get-GitScalar rev-parse refs/remotes/origin/dev
+    $stable = Get-GitScalar rev-parse refs/remotes/origin/master
+    $upstream = Get-GitScalar rev-parse refs/remotes/upstream/master
+    if ($head -cne $remoteDev) { throw 'Dev checkout differs from origin/dev. Sync, build and test before promoting.' }
+    Assert-InstallDirectory
+    $meta = Read-DeploymentMarker $InstallDir
+    if (-not $meta -or $meta.Commit -cne $head -or -not (Test-PayloadHashes $InstallDir $meta.Hashes)) {
+        throw 'The installed dev payload does not match HEAD. Build and test it before promoting.'
+    }
+
+    $devTree = Get-GitScalar rev-parse "$head^{tree}"
+    $stableTree = Get-GitScalar rev-parse "$stable^{tree}"
+    if ($devTree -ceq $stableTree) {
+        Write-SyncLog "Already promoted: dev=$head; master=$stable; tree=$devTree"
+        return
+    }
+
+    # Never rebase a reviewed snapshot during promotion. A new upstream
+    # revision must first be integrated into dev, built and tested.
+    if (-not (Test-Ancestor $upstream $head)) {
+        throw 'Dev is missing current upstream/master. Integrate upstream and retest before promotion.'
+    }
+    if ($stable -cne $upstream) {
+        $parents = (Get-GitScalar rev-list --parents -n 1 $stable) -split ' '
+        if ($parents.Count -ne 2 -or -not (Test-Ancestor $parents[1] $upstream) -or
+            (Get-GitScalar log -1 --format=%s $stable) -cne $LocalCommitMessage) {
+            throw 'Master is not a recognized single customization commit. Reconcile manually.'
+        }
+    }
+
+    if (-not (Test-Ancestor $stable $head)) {
+        # After a squash promotion, master is intentionally not an ancestor
+        # of dev. Its recorded source must still be in dev history AND have
+        # exactly the same tree; an amended master with independent changes
+        # must never be silently overwritten.
+        $trailers = @(Get-GitLines log -1 '--format=%(trailers:key=Promoted-Dev,valueonly)' $stable |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($trailers.Count -ne 1 -or $trailers[0] -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Master is not an ancestor of dev and has no valid promotion provenance. Reconcile manually.'
+        }
+        $previousDev = $trailers[0]
+        if (-not (Test-Ancestor $previousDev $head) -or
+            (Get-GitScalar rev-parse "$previousDev^{tree}") -cne $stableTree) {
+            throw 'Master has independent changes or dev lost the previous promotion. Reconcile and retest.'
+        }
+    }
+
+    if ((Get-GitScalar branch --show-current) -cne 'dev' -or
+        (Get-GitScalar rev-parse HEAD) -cne $head -or @(Get-WorkingTreeChanges).Count) {
+        throw 'Source changed during promotion.'
+    }
+    # Construct a new commit without checking out or resetting master.
+    # The commit points to the exact tested dev tree, not a merge result.
+    Save-RecoveryRef 'pre-promotion-master' $stable
+    Save-RecoveryRef 'promotion-dev' $head
+    $promoted = Get-GitScalar commit-tree $devTree -p $upstream -m $LocalCommitMessage -m "Promoted-Dev: $head"
+    if ((Get-GitScalar rev-parse "$promoted^{tree}") -cne $devTree) { throw 'Promotion tree verification failed.' }
+    Save-RecoveryRef 'promotion-candidate' $promoted
+    # Check both remote tips again; the actual master write uses an exact lease.
+    $actualDev = ((Get-GitScalar ls-remote --exit-code origin refs/heads/dev) -split '\s+')[0]
+    if ($actualDev -cne $head) { throw 'Remote dev advanced during promotion. Sync and review again.' }
+    Write-SyncLog "PROMOTION: dev=$head; old-master=$stable; new-master=$promoted; upstream=$upstream; tree=$devTree"
+    Invoke-Git push --no-follow-tags "--force-with-lease=refs/heads/master:$stable" origin "${promoted}:refs/heads/master"
+    $actualMaster = ((Get-GitScalar ls-remote --exit-code origin refs/heads/master) -split '\s+')[0]
+    if ($actualMaster -cne $promoted) { throw "Master changed after promotion: $actualMaster" }
+    Write-SyncLog 'Promotion published. Dev history and both local checkouts unchanged.'
+    Write-Host 'Run SyncBuildPSReadLine.ps1 from the master worktree to install stable.'
+}
+
 function Sync-DevRepository {
     if (Test-GitOperationInProgress) { throw 'Git operation already in progress.' }
     if ((Get-GitScalar branch --show-current) -cne 'dev') { throw 'Expected dev branch.' }
@@ -1023,6 +1108,9 @@ finally { $ErrorActionPreference = $oldErrorActionPreference }
 # lock files remain on disk; closing their streams releases the actual lock.
 $Branch = Get-GitScalar -AllowEmpty branch --show-current
 if ($Branch -cnotin 'master','dev') { throw 'Only master and dev are supported.' }
+if ($Promote -and ($Branch -ne 'dev' -or $Clean -or $NoSync -or $NoPush -or $AcceptRemoteCommit -or $AdoptExistingModule -or $Rollback -or $Launch)) {
+    throw '-Promote is a standalone publishing operation from dev.'
+}
 if ($Launch -and $Branch -ne 'dev') { throw '-Launch is only supported on dev.' }
 if ($Branch -eq 'dev' -and $AcceptRemoteCommit) { throw '-AcceptRemoteCommit is not supported on dev.' }
 $UserModulesDir = Get-UserModuleRoot
@@ -1061,7 +1149,7 @@ try {
     }
     [IO.Directory]::CreateDirectory($StateDir) | Out-Null
     $deployLock = [IO.File]::Open((Join-Path $StateDir 'deployment.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    Write-SyncLog "Begin: branch=$Branch; source=$RepoDir; destination=$InstallDir; NoSync=$NoSync; NoPush=$NoPush; Clean=$Clean; Rollback=$Rollback"
+    Write-SyncLog "Begin: branch=$Branch; source=$RepoDir; destination=$InstallDir; NoSync=$NoSync; NoPush=$NoPush; Clean=$Clean; Rollback=$Rollback; Promote=$Promote"
     if (Test-Path -LiteralPath $JournalPath) {
         throw "An interrupted deployment needs recovery before another update. Inspect $JournalPath and the recovery paths it references. No cleanup attempted."
     }
@@ -1077,6 +1165,10 @@ try {
         Test-ModuleImport $stage
         Install-Payload $stage
         Write-SyncLog "Rolled back installed module to $($meta.Commit); Git unchanged."
+        return
+    }
+    if ($Promote) {
+        Publish-DevToStable
         return
     }
     $sync = if ($Branch -eq 'dev') { Sync-DevRepository } else { Sync-Repository }
