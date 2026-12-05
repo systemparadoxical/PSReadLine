@@ -356,20 +356,15 @@ namespace Microsoft.PowerShell
             // can report an error as it normally does.
             if (validate && !_statusIsErrorMessage)
             {
-                var insertionPoint = _current;
                 var errorMessage = Validate(_ast);
                 if (!string.IsNullOrWhiteSpace(errorMessage))
                 {
-                    // If there are more keys, assume the user pasted with a right click and
-                    // we should insert a newline even though validation failed.
-                    if (_queuedKeys.Count > 0)
+                    // A complete but invalid command is not a continuation line.
+                    // Keep it in the editor for correction and discard queued input
+                    // before another pasted Enter can force the invalid command.
+                    if (_queuedKeys.Count > 0 || _console.KeyAvailable)
                     {
-                        // Validation may have moved the cursor.  Because there are queued
-                        // keys, we need to move the cursor back to the correct place, and
-                        // ignore where validation put the cursor because the queued keys
-                        // will be inserted in the wrong place.
-                        SetCursorPosition(insertionPoint);
-                        Insert('\n');
+                        _discardPasteOnNextRead = true;
                     }
                     _statusLinePrompt = "";
                     _statusBuffer.Append(errorMessage);

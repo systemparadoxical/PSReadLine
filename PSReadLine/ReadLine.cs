@@ -99,6 +99,58 @@ namespace Microsoft.PowerShell
         private bool _prioritizedPasteCancel;
         private const int PasteCancellationQuietMilliseconds = 150;
 
+        // Snapshot only for a submission which actually has pending input.
+        // The console host wrapper supplies the engine history and ErrorRecord
+        // references. Hosts using the original ReadLine overload retain the
+        // original fail-closed behavior when this evidence is unavailable.
+        private sealed class PasteSubmissionSnapshot
+        {
+            internal Guid RunspaceId;
+            internal string Command;
+            internal long HistoryId;
+            internal object[] Errors;
+            internal CommandInfo IgnoreCmdlet;
+        }
+
+        private PasteSubmissionSnapshot _pasteSubmissionSnapshot;
+
+        public static bool HasPendingPasteSubmission => _singleton._pasteInputPendingAtSubmission;
+
+        public static void RememberPasteSubmission(Runspace runspace, string command,
+            HistoryInfo previousHistory, object[] errors, CommandInfo ignoreCmdlet)
+        {
+            _singleton._pasteSubmissionSnapshot = null;
+            if (!HasPendingPasteSubmission || runspace == null || errors == null) return;
+            _singleton._pasteSubmissionSnapshot = new PasteSubmissionSnapshot
+            {
+                RunspaceId = runspace.InstanceId,
+                Command = command,
+                HistoryId = previousHistory?.Id ?? 0,
+                Errors = (object[])errors.Clone(),
+                IgnoreCmdlet = ignoreCmdlet
+            };
+        }
+
+        public static void AssessPasteSubmission(Runspace runspace, bool? lastRunStatus,
+            HistoryInfo history, object[] errors)
+        {
+            var snapshot = _singleton._pasteSubmissionSnapshot;
+            _singleton._pasteSubmissionSnapshot = null;
+            if (!HasPendingPasteSubmission || snapshot == null || runspace == null ||
+                snapshot.RunspaceId != runspace.InstanceId)
+                return; // ReadLine's existing fallback handles false status.
+
+            var decision = PasteExecutionClassifier.Classify(snapshot.Command,
+                snapshot.HistoryId, lastRunStatus, history, snapshot.Errors, errors,
+                snapshot.IgnoreCmdlet);
+            if (PasteExecutionClassifier.ShouldDiscard(decision))
+                _singleton._discardPasteOnNextRead = true;
+
+            // We've classified this particular submission. Do not let the old
+            // one-bit fallback override an explicitly permitted continuation.
+            _singleton._pasteInputPendingAtSubmission = false;
+        }
+
         private void DrainCancelledPaste()
         {
             _queuedKeys.Clear();
