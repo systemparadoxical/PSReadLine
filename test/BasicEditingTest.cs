@@ -331,6 +331,7 @@ namespace Test
         public void IgnoreEmptyCommands()
         {
             TestSetup(KeyMode.Cmd);
+            Assert.True(PSConsoleReadLineOptions.DefaultIgnoreEmptyCommands);
             Assert.False(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
             Test("", Keys(_.Enter));
 
