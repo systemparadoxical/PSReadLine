@@ -2,7 +2,10 @@
 # Compiles the actual classifier alone and uses a real, isolated PowerShell
 # runspace with AddToHistory enabled. No commands run in your interactive session.
 [CmdletBinding()]
-param([string]$Repo = (Get-Location).Path)
+param(
+    [string]$Repo = (Get-Location).Path,
+    [switch]$IncludeWindowsCim
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $source = Join-Path $Repo 'PSReadLine/PasteExecutionClassifier.cs'
@@ -34,6 +37,10 @@ $cases = @(
     @{ Name='Missing process: explicit Continue'; Text="Get-Process $missing -ErrorAction Continue"; Continue=$true; Explicit=$true },
     @{ Name='Missing process: Ignore'; Text="Get-Process $missing -ErrorAction Ignore"; Continue=$true },
     @{ Name='Missing process: Stop'; Text="Get-Process $missing -ErrorAction Stop"; Continue=$false },
+    @{ Name='Suppressed lookup piped to Select-Object'; Text="Get-Process $missing -EA SilentlyContinue |`n    Select-Object Name, Id"; Continue=$true },
+    @{ Name='Unsuppressed lookup in pipeline'; Text="Get-Process $missing | Select-Object Name, Id"; Continue=$false },
+    @{ Name='Pipeline with unrelated unsuppressed error'; Text="Get-Process -Name '$missing', '$([System.Diagnostics.Process]::GetCurrentProcess().ProcessName)' -EA SilentlyContinue | ForEach-Object { Write-Error 'downstream' }"; Continue=$false },
+    @{ Name='Pipeline binding failure'; Text="Get-Process -Id not-an-int -EA SilentlyContinue | Select-Object Name"; Continue=$false },
     @{ Name='Missing drive: SilentlyContinue'; Text="Get-PSDrive -Name $missing -ErrorAction SilentlyContinue"; Continue=$true; Explicit=$true },
     @{ Name='Missing drive: ordinary error'; Text="Get-PSDrive -Name $missing"; Continue=$false },
     @{ Name='Missing drive: Stop'; Text="Get-PSDrive -Name $missing -ErrorAction Stop"; Continue=$false },
@@ -47,9 +54,17 @@ $cases = @(
     @{ Name='Interrupted pipeline'; Text='Start-Sleep -Seconds 20'; Continue=$false; Interrupt=$true }
 )
 $nativeText = if ($IsWindows) { 'cmd.exe /d /c exit 13' } else { "/bin/sh -c 'exit 13'" }
+# Write a real stderr message as well as returning a nonzero exit code.
+$nativeStderr = if ($IsWindows) { 'cmd.exe /d /c "echo psrl-test 1>&2 & exit /b 13"' } else { "/bin/sh -c 'echo psrl-test >&2; exit 13'" }
 $cases += @(
     @{ Name='Native nonzero exit: preference false'; Text=$nativeText; Continue=$true; NativePreference=$false; Native=$true },
-    @{ Name='Native nonzero exit: preference true'; Text=$nativeText; Continue=$false; NativePreference=$true }
+    @{ Name='Native nonzero exit: preference true'; Text=$nativeText; Continue=$false; NativePreference=$true },
+    @{ Name='Native stderr: preference false, EAP Stop'; Text=$nativeStderr; Continue=$true; NativePreference=$false; Native=$true; EAP='Stop' },
+    @{ Name='Native stderr redirected to null'; Text=($nativeStderr + ' 2>$null'); Continue=$true; NativePreference=$false; Native=$true; EAP='Stop' },
+    @{ Name='Native stderr redirected, success tail'; Text=($nativeStderr + ' 2>$null; $null'); Continue=$true; NativePreference=$false; EAP='Stop' },
+    @{ Name='Native stderr visible, success tail'; Text=($nativeStderr + '; $null'); Continue=$true; NativePreference=$false; EAP='Stop' },
+    @{ Name='Native stderr redirected: preference true'; Text=($nativeStderr + ' 2>$null'); Continue=$false; NativePreference=$true },
+    @{ Name='Native stderr redirected: preference true, EAP Stop'; Text=($nativeStderr + ' 2>$null'); Continue=$false; NativePreference=$true; EAP='Stop' }
 )
 
 $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
@@ -59,7 +74,26 @@ try {
     # Load the management module in the isolated runspace so the Ignore test
     # can use the same -ListImported check as the console integration.
     $null = Invoke-Query 'Microsoft.PowerShell.Core\Import-Module Microsoft.PowerShell.Management -ErrorAction Stop'
+    if ($IncludeWindowsCim) {
+        if (!$IsWindows) { throw '-IncludeWindowsCim requires Windows.' }
+        # Read-only discovery. Pick a currently unused port and drive letter,
+        # never create/remove a listener, volume, partition or PSDrive.
+        $ports = @(Invoke-Query 'Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object -ExpandProperty LocalPort')
+        $unusedPort = 49152..65535 | Where-Object { $_ -notin $ports } | Select-Object -First 1
+        if ($null -eq $unusedPort) { throw 'No unused high TCP port for the regression.' }
+        $letters = @(Invoke-Query 'Get-Volume -ErrorAction Stop | Select-Object -ExpandProperty DriveLetter')
+        $unusedLetter = [char[]]'ZYXWVUTSRQPONMLKJIHGFED' | Where-Object { $_ -notin $letters } | Select-Object -First 1
+        if ($null -eq $unusedLetter) { throw 'No unused volume letter for the regression.' }
+        $cases += @(
+            @{ Name='CIM: missing listener, suppressed'; Text="Get-NetTCPConnection -LocalPort $unusedPort -State Listen -EA SilentlyContinue"; Continue=$true; EAP='Stop' },
+            @{ Name='CIM: missing listener, suppressed pipeline'; Text="Get-NetTCPConnection -LocalPort $unusedPort -State Listen -EA SilentlyContinue |`n    Select-Object LocalAddress, LocalPort, OwningProcess"; Continue=$true; EAP='Stop' },
+            @{ Name='CIM: missing listener, unsuppressed pipeline'; Text="Get-NetTCPConnection -LocalPort $unusedPort -State Listen | Select-Object LocalPort"; Continue=$false; EAP='Stop' },
+            @{ Name='CIM: missing volume, suppressed'; Text="Get-Volume -DriveLetter $unusedLetter -EA SilentlyContinue"; Continue=$true; EAP='Stop' },
+            @{ Name='CIM: missing volume, suppressed pipeline'; Text="Get-Volume -DriveLetter $unusedLetter -EA SilentlyContinue | Select-Object DriveLetter, Size"; Continue=$true; EAP='Stop' }
+        )
+    }
     foreach ($case in $cases) {
+        $rs.SessionStateProxy.SetVariable('ErrorActionPreference', $(if ($case.ContainsKey('EAP')) { $case.EAP } else { 'Continue' }))
         $prior = Get-LastHistory
         $priorId = if ($null -eq $prior) { [long]0 } else { [long]$prior.Id }
         $ignoreCmdlet = $null

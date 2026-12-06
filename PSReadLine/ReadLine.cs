@@ -122,6 +122,15 @@ namespace Microsoft.PowerShell
         // Local diagnostic only; never include command text, error messages or clipboard contents.
         public static string LastPasteDecision { get; private set; } = "None";
         public static string LastPasteDiagnostic { get; private set; } = "";
+        // Keep decision and evidence together, and retain the most recent stop
+        // even when pasted diagnostic queries themselves produce a new outcome.
+        public static string LastPasteOutcome => LastPasteDecision + "; " + LastPasteDiagnostic;
+        public static string LastPasteStopDiagnostic { get; private set; } = "";
+
+        private static void RecordPasteStop()
+        {
+            LastPasteStopDiagnostic = LastPasteOutcome;
+        }
 
         public static void ReportPasteEvidenceFailure(string stage, string exceptionType)
         {
@@ -179,7 +188,10 @@ namespace Microsoft.PowerShell
                 LastPasteDiagnostic += "; classified=" + decision;
             }
             else if (PasteExecutionClassifier.ShouldDiscard(decision))
+            {
                 _singleton._discardPasteOnNextRead = true;
+                RecordPasteStop();
+            }
 
             // We've classified this particular submission. Do not let the old
             // one-bit fallback override an explicitly permitted continuation.
@@ -587,6 +599,8 @@ namespace Microsoft.PowerShell
                 {
                     _singleton._discardPasteOnNextRead = true;
                     LastPasteDecision = "StopNoEvidence";
+                    LastPasteDiagnostic = "status=False; no matching submission evidence";
+                    RecordPasteStop();
                 }
             }
             _singleton._pasteInputPendingAtSubmission = false;

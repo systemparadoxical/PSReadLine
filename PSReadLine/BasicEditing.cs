@@ -367,6 +367,9 @@ namespace Microsoft.PowerShell
                     if (_queuedKeys.Count > 0 || _console.KeyAvailable)
                     {
                         _discardPasteOnNextRead = true;
+                        LastPasteDecision = "StopValidation";
+                        LastPasteDiagnostic = "editor command validation failed";
+                        RecordPasteStop();
                     }
                     _statusLinePrompt = "";
                     _statusBuffer.Append(errorMessage);

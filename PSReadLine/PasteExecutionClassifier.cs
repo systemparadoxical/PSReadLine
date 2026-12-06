@@ -49,16 +49,20 @@ namespace Microsoft.PowerShell
             return element is VariableExpressionAst variable && !variable.Splatted;
         }
 
-        private static ExplicitAction GetAction(ScriptBlockAst ast, out string name)
+        private static PipelineAst GetSinglePipeline(ScriptBlockAst ast)
         {
-            name = null;
             if (ast.ParamBlock != null || ast.BeginBlock != null || ast.ProcessBlock != null ||
                 ast.DynamicParamBlock != null || ast.EndBlock == null ||
-                ast.EndBlock.Traps?.Count > 0 || ast.EndBlock.Statements.Count != 1 ||
-                !(ast.EndBlock.Statements[0] is PipelineAst pipeline) ||
-                pipeline.PipelineElements.Count != 1 ||
-                !(pipeline.PipelineElements[0] is CommandAst command) ||
-                command.InvocationOperator != TokenKind.Unknown || command.Redirections.Count != 0)
+                ast.EndBlock.Traps?.Count > 0 || ast.EndBlock.Statements.Count != 1)
+                return null;
+            return ast.EndBlock.Statements[0] as PipelineAst;
+        }
+
+        private static ExplicitAction GetAction(CommandAst command, out string name)
+        {
+            name = null;
+            if (command == null || command.InvocationOperator != TokenKind.Unknown ||
+                command.Redirections.Count != 0)
                 return ExplicitAction.None;
 
             name = command.GetCommandName();
@@ -102,7 +106,9 @@ namespace Microsoft.PowerShell
         public static string GetIgnoreCandidate(string command)
         {
             var ast = Parser.ParseInput(command ?? "", out _, out var errors);
-            return errors.Length == 0 && GetAction(ast, out var name) == ExplicitAction.Ignore
+            var pipeline = GetSinglePipeline(ast);
+            return errors.Length == 0 && pipeline?.PipelineElements.Count == 1 &&
+                GetAction(pipeline.PipelineElements[0] as CommandAst, out var name) == ExplicitAction.Ignore
                 ? name : null;
         }
 
@@ -118,16 +124,46 @@ namespace Microsoft.PowerShell
         // A console host may omit the history ID on an ErrorRecord. In that
         // case require the actual invocation line to match the submitted command.
         // Never match a different, positively identified history entry.
-        private static bool MatchesInvocation(InvocationInfo invocation, long historyId, string command, string name)
+        private static bool MatchesName(string name, CommandInfo info)
         {
-            if (invocation == null || invocation.MyCommand == null) return false;
-            if (invocation.HistoryId > 0 ? invocation.HistoryId != historyId
-                : !SameCommand(invocation.Line, command)) return false;
-            var info = invocation.MyCommand;
-            if (!(info is CmdletInfo) && !(info is FunctionInfo)) return false;
+            if (string.IsNullOrEmpty(name) || info == null) return false;
             int slash = name.LastIndexOf('\\');
             return slash < 0 ? Eq(name, info.Name)
                 : Eq(name.Substring(0, slash), info.ModuleName) && Eq(name.Substring(slash + 1), info.Name);
+        }
+
+        private static bool MatchesInvocation(InvocationInfo invocation, long historyId, string command, CommandAst stage)
+        {
+            if (invocation == null || invocation.MyCommand == null) return false;
+            if (invocation.HistoryId > 0 ? invocation.HistoryId != historyId
+                : !SameCommand(invocation.Line, command) && !SameCommand(invocation.Line, stage.Extent.Text))
+                return false;
+            return (invocation.MyCommand is CmdletInfo || invocation.MyCommand is FunctionInfo) &&
+                MatchesName(stage.GetCommandName(), invocation.MyCommand);
+        }
+
+        // Attribute each fresh error to exactly one stage. An explicitly
+        // suppressed upstream error must not excuse an unrelated downstream error.
+        // Repeated invocations of the same command name are intentionally ambiguous.
+        private static bool IsExpectedPipelineError(ErrorRecord error, long historyId, string text, PipelineAst pipeline)
+        {
+            if (pipeline == null || error.InvocationInfo?.MyCommand == null) return false;
+            CommandAst match = null;
+            foreach (var element in pipeline.PipelineElements)
+            {
+                if (!(element is CommandAst stage) || stage.InvocationOperator != TokenKind.Unknown ||
+                    string.IsNullOrEmpty(stage.GetCommandName()) || stage.Redirections.Count != 0)
+                    return false;
+                foreach (var argument in stage.CommandElements)
+                    if (!IsLiteralArgument(argument)) return false;
+                if (!MatchesName(stage.GetCommandName(), error.InvocationInfo.MyCommand)) continue;
+                if (match != null) return false;
+                match = stage;
+            }
+            if (match == null) return false;
+            var action = GetAction(match, out _);
+            return (action == ExplicitAction.SilentlyContinue || action == ExplicitAction.Continue) &&
+                LooksLikeExplicitNonTerminatingError(error, historyId, text, match);
         }
 
         // Ignore trailing whitespace only for correlation with engine history,
@@ -135,9 +171,9 @@ namespace Microsoft.PowerShell
         private static bool SameCommand(string a, string b) =>
             a != null && b != null && string.Equals(a.TrimEnd(), b.TrimEnd(), StringComparison.Ordinal);
 
-        private static bool LooksLikeExplicitNonTerminatingError(ErrorRecord error, long historyId, string command, string name)
+        private static bool LooksLikeExplicitNonTerminatingError(ErrorRecord error, long historyId, string command, CommandAst stage)
         {
-            if (!MatchesInvocation(error.InvocationInfo, historyId, command, name)) return false;
+            if (!MatchesInvocation(error.InvocationInfo, historyId, command, stage)) return false;
 
             var exception = error.Exception;
             if (exception == null || exception is ParameterBindingException ||
@@ -165,7 +201,8 @@ namespace Microsoft.PowerShell
                     // explicit action in Classify, and reject bare script throws.
                     return !(exception is RuntimeException) ||
                         exception is DriveNotFoundException || exception is ItemNotFoundException ||
-                        exception is ProviderNotFoundException;
+                        exception is ProviderNotFoundException ||
+                        exception.GetType().FullName == "Microsoft.PowerShell.Cmdletization.Cim.CimJobException";
                 default:
                     // Retain the stricter heuristic for other error categories.
                     return !(exception is RuntimeException) && string.IsNullOrEmpty(exception.StackTrace);
@@ -184,8 +221,18 @@ namespace Microsoft.PowerShell
                 !(ast.EndBlock.Statements[0] is PipelineAst pipeline) ||
                 pipeline.PipelineElements.Count != 1 ||
                 !(pipeline.PipelineElements[0] is CommandAst command) ||
-                command.InvocationOperator != TokenKind.Unknown || command.Redirections.Count != 0)
+                command.InvocationOperator != TokenKind.Unknown)
                 return null;
+            // A literal stderr discard does not change which native command
+            // ran. Do not allow arbitrary file paths, expressions or merging.
+            foreach (var redirection in command.Redirections)
+            {
+                if (!(redirection is FileRedirectionAst file) ||
+                    file.FromStream != RedirectionStream.Error ||
+                    !(file.Location is VariableExpressionAst target) || target.Splatted ||
+                    !Eq(target.VariablePath.UserPath, "null"))
+                    return null;
+            }
             var name = command.GetCommandName();
             if (string.IsNullOrEmpty(name)) return null;
             foreach (char ch in name)
@@ -230,11 +277,14 @@ namespace Microsoft.PowerShell
             if (!fresh || history.ExecutionStatus != PipelineState.Completed || before == null || after == null)
                 return Decision.StopUnclassifiedFailure;
 
-            var action = GetAction(ast, out string name);
+            var pipeline = GetSinglePipeline(ast);
+            string name = null;
+            var action = pipeline?.PipelineElements.Count == 1
+                ? GetAction(pipeline.PipelineElements[0] as CommandAst, out name) : ExplicitAction.None;
             bool nativeContinuation = nativeErrorPreference == false && nativeExitCode.HasValue &&
                 nativeExitCode.Value != 0 && resolvedNative is ApplicationInfo &&
                 GetNativeCandidate(command) != null;
-            if (action == ExplicitAction.None && !nativeContinuation) return Decision.StopUnclassifiedFailure;
+            if (pipeline == null && !nativeContinuation) return Decision.StopUnclassifiedFailure;
 
             // Compare ErrorRecord references, not error counts or message text.
             // $Error is bounded and repeated failures can have identical text.
@@ -248,8 +298,7 @@ namespace Microsoft.PowerShell
                 if (old.Contains(value)) { sawOld = true; continue; }
                 newCount++;
                 if (!(value is ErrorRecord record) ||
-                    action == ExplicitAction.None ||
-                    !LooksLikeExplicitNonTerminatingError(record, history.Id, command, name))
+                    !IsExpectedPipelineError(record, history.Id, command, pipeline))
                     return Decision.StopUnclassifiedFailure;
             }
 
