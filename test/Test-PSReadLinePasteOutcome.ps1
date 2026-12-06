@@ -34,6 +34,9 @@ $cases = @(
     @{ Name='Missing process: explicit Continue'; Text="Get-Process $missing -ErrorAction Continue"; Continue=$true; Explicit=$true },
     @{ Name='Missing process: Ignore'; Text="Get-Process $missing -ErrorAction Ignore"; Continue=$true },
     @{ Name='Missing process: Stop'; Text="Get-Process $missing -ErrorAction Stop"; Continue=$false },
+    @{ Name='Missing drive: SilentlyContinue'; Text="Get-PSDrive -Name $missing -ErrorAction SilentlyContinue"; Continue=$true; Explicit=$true },
+    @{ Name='Missing drive: ordinary error'; Text="Get-PSDrive -Name $missing"; Continue=$false },
+    @{ Name='Missing drive: Stop'; Text="Get-PSDrive -Name $missing -ErrorAction Stop"; Continue=$false },
     @{ Name='Binding failure with suppression'; Text='Get-Process -Id definitely-not-an-int -ErrorAction SilentlyContinue'; Continue=$false },
     @{ Name='Unknown command with suppression'; Text="${missing}-Command -ErrorAction SilentlyContinue"; Continue=$false },
     @{ Name='Parser error'; Text='!!!!!!~'; Continue=$false },
@@ -43,11 +46,11 @@ $cases = @(
     @{ Name='Handled failure'; Text="try { throw 'handled' } catch { Write-Output 'handled' }"; Continue=$true },
     @{ Name='Interrupted pipeline'; Text='Start-Sleep -Seconds 20'; Continue=$false; Interrupt=$true }
 )
-if ($IsWindows) {
-    $cases += @{ Name='Native nonzero exit'; Text='cmd.exe /d /c exit 13'; Continue=$false }
-} else {
-    $cases += @{ Name='Native nonzero exit'; Text="/bin/sh -c 'exit 13'"; Continue=$false }
-}
+$nativeText = if ($IsWindows) { 'cmd.exe /d /c exit 13' } else { "/bin/sh -c 'exit 13'" }
+$cases += @(
+    @{ Name='Native nonzero exit: preference false'; Text=$nativeText; Continue=$true; NativePreference=$false; Native=$true },
+    @{ Name='Native nonzero exit: preference true'; Text=$nativeText; Continue=$false; NativePreference=$true }
+)
 
 $rs = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
 $results = [Collections.Generic.List[object]]::new()
@@ -64,6 +67,17 @@ try {
         if ($candidate) {
             $resolved = Invoke-Query "Microsoft.PowerShell.Core\Get-Command -Name '$candidate' -ListImported -ErrorAction Ignore"
             if ($resolved -is [System.Management.Automation.CmdletInfo]) { $ignoreCmdlet = $resolved }
+        }
+        $nativePreference = $null
+        $nativeCommand = $null
+        if ($case.ContainsKey('NativePreference')) {
+            $nativePreference = $case.NativePreference
+            $rs.SessionStateProxy.SetVariable('PSNativeCommandUseErrorActionPreference', $nativePreference)
+            $nativeName = [Microsoft.PowerShell.PasteExecutionClassifier]::GetNativeCandidate($case.Text)
+            if ($nativeName) {
+                $resolvedNative = Invoke-Query "Microsoft.PowerShell.Core\Get-Command -Name '$nativeName' -ListImported -ErrorAction Ignore"
+                if ($resolvedNative -is [System.Management.Automation.ApplicationInfo]) { $nativeCommand = $resolvedNative }
+            }
         }
         $before = Get-ErrorSnapshot
         $p = $null
@@ -93,12 +107,17 @@ try {
         if ($status -isnot [bool]) { throw "Unexpected status result: $status" }
         $after = Get-ErrorSnapshot
         $history = Get-LastHistory
+        $nativeExit = $rs.SessionStateProxy.GetVariable('LASTEXITCODE')
         $decision = [Microsoft.PowerShell.PasteExecutionClassifier]::Classify(
-            $case.Text, $priorId, $status, $history, $before, $after, $ignoreCmdlet)
+            $case.Text, $priorId, $status, $history, $before, $after, $ignoreCmdlet,
+            $nativePreference, $nativeCommand, $nativeExit)
         $continued = ![Microsoft.PowerShell.PasteExecutionClassifier]::ShouldDiscard($decision)
         $pass = $continued -eq $case.Continue
         if ($case.ContainsKey('Explicit')) {
             $pass = $pass -and !$status -and $decision.ToString() -eq 'ContinueExplicitErrorAction'
+        }
+        if ($case.ContainsKey('Native')) {
+            $pass = $pass -and !$status -and $decision.ToString() -eq 'ContinueNativeExit'
         }
         if ($case.ContainsKey('Interrupt')) {
             $pass = $pass -and $state -eq 'Stopped' -and $decision.ToString() -eq 'StopInterrupted'

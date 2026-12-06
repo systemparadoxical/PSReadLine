@@ -110,14 +110,26 @@ namespace Microsoft.PowerShell
             internal long HistoryId;
             internal object[] Errors;
             internal CommandInfo IgnoreCmdlet;
+            internal bool? NativeErrorPreference;
+            internal CommandInfo NativeCommand;
         }
 
         private PasteSubmissionSnapshot _pasteSubmissionSnapshot;
 
         public static bool HasPendingPasteSubmission => _singleton._pasteInputPendingAtSubmission;
 
+        // Local diagnostic only; never include command text, error messages or clipboard contents.
+        public static string LastPasteDecision { get; private set; } = "None";
+        public static string LastPasteDiagnostic { get; private set; } = "";
+
+        public static void ReportPasteEvidenceFailure(string stage, string exceptionType)
+        {
+            LastPasteDiagnostic = stage + ": " + exceptionType;
+        }
+
         public static void RememberPasteSubmission(Runspace runspace, string command,
-            HistoryInfo previousHistory, object[] errors, CommandInfo ignoreCmdlet)
+            HistoryInfo previousHistory, object[] errors, CommandInfo ignoreCmdlet,
+            bool? nativeErrorPreference, CommandInfo nativeCommand)
         {
             _singleton._pasteSubmissionSnapshot = null;
             if (!HasPendingPasteSubmission || runspace == null || errors == null) return;
@@ -127,12 +139,14 @@ namespace Microsoft.PowerShell
                 Command = command,
                 HistoryId = previousHistory?.Id ?? 0,
                 Errors = (object[])errors.Clone(),
-                IgnoreCmdlet = ignoreCmdlet
+                IgnoreCmdlet = ignoreCmdlet,
+                NativeErrorPreference = nativeErrorPreference,
+                NativeCommand = nativeCommand
             };
         }
 
         public static void AssessPasteSubmission(Runspace runspace, bool? lastRunStatus,
-            HistoryInfo history, object[] errors)
+            HistoryInfo history, object[] errors, int? nativeExitCode)
         {
             var snapshot = _singleton._pasteSubmissionSnapshot;
             _singleton._pasteSubmissionSnapshot = null;
@@ -142,7 +156,19 @@ namespace Microsoft.PowerShell
 
             var decision = PasteExecutionClassifier.Classify(snapshot.Command,
                 snapshot.HistoryId, lastRunStatus, history, snapshot.Errors, errors,
-                snapshot.IgnoreCmdlet);
+                snapshot.IgnoreCmdlet, snapshot.NativeErrorPreference, snapshot.NativeCommand, nativeExitCode);
+            LastPasteDecision = decision.ToString();
+            LastPasteDiagnostic = $"status={lastRunStatus}; history={history?.Id}; previous={snapshot.HistoryId}; " +
+                $"fresh={PasteExecutionClassifier.IsFreshHistory(snapshot.Command, snapshot.HistoryId, history)}; " +
+                $"state={history?.ExecutionStatus}; errorsBefore={snapshot.Errors?.Length}; errorsAfter={errors?.Length}; " +
+                $"nativePreference={snapshot.NativeErrorPreference}; nativeResolved={snapshot.NativeCommand is ApplicationInfo}; exit={nativeExitCode}";
+            if (errors != null && errors.Length > 0)
+            {
+                var latest = errors[0] is PSObject wrapped ? wrapped.BaseObject : errors[0];
+                if (latest is ErrorRecord record)
+                    LastPasteDiagnostic += $"; latest={record.Exception?.GetType().Name}/{record.CategoryInfo.Category}" +
+                        $"; errorHistory={record.InvocationInfo?.HistoryId}; invocationType={record.InvocationInfo?.MyCommand?.CommandType}";
+            }
             if (PasteExecutionClassifier.ShouldDiscard(decision))
                 _singleton._discardPasteOnNextRead = true;
 
@@ -542,6 +568,7 @@ namespace Microsoft.PowerShell
             if (_singleton._pasteInputPendingAtSubmission && lastRunStatus == false)
             {
                 _singleton._discardPasteOnNextRead = true;
+                LastPasteDecision = "StopNoEvidence";
             }
             _singleton._pasteInputPendingAtSubmission = false;
 

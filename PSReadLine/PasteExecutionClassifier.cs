@@ -19,7 +19,8 @@ namespace Microsoft.PowerShell
             StopParseError,
             StopInterrupted,
             StopPipelineFailure,
-            StopUnclassifiedFailure
+            StopUnclassifiedFailure,
+            ContinueNativeExit
         }
 
         private enum ExplicitAction { None, SilentlyContinue, Ignore, Continue }
@@ -114,22 +115,36 @@ namespace Microsoft.PowerShell
                 Eq(name.Substring(slash + 1), info.Name);
         }
 
-        private static bool LooksLikeExplicitNonTerminatingError(ErrorRecord error, long historyId, string name)
+        // A console host may omit the history ID on an ErrorRecord. In that
+        // case require the actual invocation line to match the submitted command.
+        // Never match a different, positively identified history entry.
+        private static bool MatchesInvocation(InvocationInfo invocation, long historyId, string command, string name)
         {
-            var invocation = error.InvocationInfo;
-            if (invocation == null || invocation.HistoryId != historyId ||
-                !MatchesCmdlet(name, invocation.MyCommand)) return false;
+            if (invocation == null || invocation.MyCommand == null) return false;
+            if (invocation.HistoryId > 0 ? invocation.HistoryId != historyId
+                : !SameCommand(invocation.Line, command)) return false;
+            var info = invocation.MyCommand;
+            if (!(info is CmdletInfo) && !(info is FunctionInfo)) return false;
+            int slash = name.LastIndexOf('\\');
+            return slash < 0 ? Eq(name, info.Name)
+                : Eq(name.Substring(0, slash), info.ModuleName) && Eq(name.Substring(slash + 1), info.Name);
+        }
 
-            // PowerShell's MshCommandRuntime.ThrowTerminatingError populates the
-            // exception stack if it is empty. A fresh unthrown exception from
-            // WriteError, as used by Get-Process for a missing process, does not
-            // have that stack. This is intentionally a conservative heuristic,
-            // not a public engine guarantee that every WriteError is identifiable.
+        // Ignore trailing whitespace only for correlation with engine history,
+        // never for the command returned to the host or stored by the editor.
+        private static bool SameCommand(string a, string b) =>
+            a != null && b != null && string.Equals(a.TrimEnd(), b.TrimEnd(), StringComparison.Ordinal);
+
+        private static bool LooksLikeExplicitNonTerminatingError(ErrorRecord error, long historyId, string command, string name)
+        {
+            if (!MatchesInvocation(error.InvocationInfo, historyId, command, name)) return false;
+
             var exception = error.Exception;
-            if (exception == null || exception is RuntimeException ||
-                exception is OperationCanceledException || exception is AggregateException ||
-                exception is System.Reflection.TargetInvocationException ||
-                !string.IsNullOrEmpty(exception.StackTrace)) return false;
+            if (exception == null || exception is ParameterBindingException ||
+                exception is CommandNotFoundException || exception is ActionPreferenceStopException ||
+                exception is PipelineStoppedException || exception is OperationCanceledException ||
+                exception is AggregateException || exception is System.Reflection.TargetInvocationException)
+                return false;
 
             switch (error.CategoryInfo.Category)
             {
@@ -141,25 +156,64 @@ namespace Microsoft.PowerShell
                 case ErrorCategory.InvalidType:
                 case ErrorCategory.SecurityError:
                     return false;
+                case ErrorCategory.ObjectNotFound:
+                    // Provider commands can catch a thrown lookup exception and
+                    // report it as nonterminating (Get-PSDrive is an example).
+                    // CDXML commands can also report object-not-found records.
+                    // A stack trace or RuntimeException alone is not proof of
+                    // termination. Require the matching completed pipeline and
+                    // explicit action in Classify, and reject bare script throws.
+                    return !(exception is RuntimeException) ||
+                        exception is DriveNotFoundException || exception is ItemNotFoundException ||
+                        exception is ProviderNotFoundException;
                 default:
-                    return true;
+                    // Retain the stricter heuristic for other error categories.
+                    return !(exception is RuntimeException) && string.IsNullOrEmpty(exception.StackTrace);
             }
         }
 
+        // Resolve only one static command, never evaluate its arguments.
+        // This is a candidate, NOT evidence that the command is native.
+        public static string GetNativeCandidate(string text)
+        {
+            var ast = Parser.ParseInput(text ?? "", out _, out var errors);
+            if (errors.Length != 0 || ast.ParamBlock != null || ast.BeginBlock != null ||
+                ast.ProcessBlock != null || ast.DynamicParamBlock != null ||
+                ast.EndBlock == null || ast.EndBlock.Traps?.Count > 0 ||
+                ast.EndBlock.Statements.Count != 1 ||
+                !(ast.EndBlock.Statements[0] is PipelineAst pipeline) ||
+                pipeline.PipelineElements.Count != 1 ||
+                !(pipeline.PipelineElements[0] is CommandAst command) ||
+                command.InvocationOperator != TokenKind.Unknown || command.Redirections.Count != 0)
+                return null;
+            var name = command.GetCommandName();
+            if (string.IsNullOrEmpty(name)) return null;
+            foreach (char ch in name)
+                if (!char.IsLetterOrDigit(ch) && ch != '-' && ch != '_' && ch != '.' &&
+                    ch != '\\' && ch != '/' && ch != ':') return null;
+            for (int i = 1; i < command.CommandElements.Count; i++)
+                if (!IsLiteralArgument(command.CommandElements[i])) return null;
+            return name;
+        }
+
+        public static bool IsFreshHistory(string command, long previousHistoryId, HistoryInfo history) =>
+            history != null && history.Id > previousHistoryId && previousHistoryId >= 0 &&
+            SameCommand(history.CommandLine, command);
+
         public static bool ShouldDiscard(Decision decision) =>
             decision != Decision.ContinueSuccess && decision != Decision.ContinueUnknownStatus &&
-            decision != Decision.ContinueExplicitErrorAction;
+            decision != Decision.ContinueExplicitErrorAction && decision != Decision.ContinueNativeExit;
 
         public static Decision Classify(string command, long previousHistoryId, bool? lastRunStatus,
-            HistoryInfo history, object[] before, object[] after, CommandInfo resolvedIgnoreCmdlet = null)
+            HistoryInfo history, object[] before, object[] after, CommandInfo resolvedIgnoreCmdlet = null,
+            bool? nativeErrorPreference = null, CommandInfo resolvedNative = null, int? nativeExitCode = null)
         {
             var ast = Parser.ParseInput(command ?? "", out _, out var parseErrors);
             if (parseErrors.Length != 0) return Decision.StopParseError;
 
             // The latest history item must be the submitted command, not a stale
             // entry (even if the user repeated exactly the same command).
-            bool fresh = history != null && history.Id > previousHistoryId &&
-                previousHistoryId >= 0 && string.Equals(history.CommandLine, command, StringComparison.Ordinal);
+            bool fresh = IsFreshHistory(command, previousHistoryId, history);
             if (fresh)
             {
                 if (history.ExecutionStatus == PipelineState.Stopped ||
@@ -177,7 +231,10 @@ namespace Microsoft.PowerShell
                 return Decision.StopUnclassifiedFailure;
 
             var action = GetAction(ast, out string name);
-            if (action == ExplicitAction.None) return Decision.StopUnclassifiedFailure;
+            bool nativeContinuation = nativeErrorPreference == false && nativeExitCode.HasValue &&
+                nativeExitCode.Value != 0 && resolvedNative is ApplicationInfo &&
+                GetNativeCandidate(command) != null;
+            if (action == ExplicitAction.None && !nativeContinuation) return Decision.StopUnclassifiedFailure;
 
             // Compare ErrorRecord references, not error counts or message text.
             // $Error is bounded and repeated failures can have identical text.
@@ -191,13 +248,17 @@ namespace Microsoft.PowerShell
                 if (old.Contains(value)) { sawOld = true; continue; }
                 newCount++;
                 if (!(value is ErrorRecord record) ||
-                    !LooksLikeExplicitNonTerminatingError(record, history.Id, name))
+                    action == ExplicitAction.None ||
+                    !LooksLikeExplicitNonTerminatingError(record, history.Id, command, name))
                     return Decision.StopUnclassifiedFailure;
             }
 
             // If the old error list vanished entirely, we cannot prove what
             // happened. This also catches most $Error.Clear()/rollover cases.
             if (before.Length > 0 && !sawOld) return Decision.StopUnclassifiedFailure;
+
+            if (nativeContinuation && newCount == 0)
+                return Decision.ContinueNativeExit;
 
             if (action == ExplicitAction.Ignore)
             {
