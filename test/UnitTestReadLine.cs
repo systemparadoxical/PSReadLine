@@ -597,6 +597,7 @@ namespace Test
                 HistorySaveStyle                  = HistorySaveStyle.SaveNothing,
                 HistorySearchCaseSensitive        = PSConsoleReadLineOptions.DefaultHistorySearchCaseSensitive,
                 HistorySearchCursorMovesToEnd     = PSConsoleReadLineOptions.DefaultHistorySearchCursorMovesToEnd,
+                IgnoreEmptyCommands                = PSConsoleReadLineOptions.DefaultIgnoreEmptyCommands,
                 MaximumHistoryCount               = PSConsoleReadLineOptions.DefaultMaximumHistoryCount,
                 MaximumKillRingCount              = PSConsoleReadLineOptions.DefaultMaximumKillRingCount,
                 ShowToolTips                      = PSConsoleReadLineOptions.DefaultShowToolTips,

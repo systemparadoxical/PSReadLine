@@ -34,6 +34,10 @@ namespace Microsoft.PowerShell
             {
                 Options.HistorySearchCursorMovesToEnd = options.HistorySearchCursorMovesToEnd;
             }
+            if (options._ignoreEmptyCommands.HasValue)
+            {
+                Options.IgnoreEmptyCommands = options.IgnoreEmptyCommands;
+            }
             if (options._addToHistoryHandlerSpecified)
             {
                 Options.AddToHistoryHandler = options.AddToHistoryHandler;

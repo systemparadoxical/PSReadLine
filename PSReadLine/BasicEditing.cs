@@ -331,6 +331,33 @@ namespace Microsoft.PowerShell
             }
             using var _ = _prediction.DisableScoped();
 
+            // Consume only an entirely whitespace-only submission. Do not
+            // touch blank lines within a nonempty multiline command, comments,
+            // string literals, or explicit AddLine (Shift+Enter) operations.
+            if (_options.IgnoreEmptyCommands && string.IsNullOrWhiteSpace(_buffer.ToString()))
+            {
+                if (_buffer.Length != 0)
+                {
+                    _buffer.Clear();
+                    _current = 0;
+                    _mark = 0;
+                    _visualSelectionCommandCount = 0;
+                    _edits.Clear();
+                    _undoEditIndex = 0;
+                    _editGroupStart = -1;
+                    _emphasisStart = -1;
+                    _emphasisLength = 0;
+                    _ast = null;
+                    _tokens = null;
+                    _parseErrors = null;
+                    ClearStatusMessage(render: false);
+                    _prediction.ActiveView.Clear(cursorAtEol: true);
+                    Render(force: true);
+                }
+                // No newline, history entry, prompt invocation or host command.
+                return false;
+            }
+
             ParseInput();
             if (_parseErrors.Any(e => e.IncompleteInput))
             {

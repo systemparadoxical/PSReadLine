@@ -344,6 +344,17 @@ namespace Test
         }
 
         [SkippableFact]
+        public void PasteUncheckedIgnoresEmptyCommandsWhenEnabled()
+        {
+            TestSetup(KeyMode.Cmd);
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {IgnoreEmptyCommands = true});
+            var chord = ConsoleKeyChordConverter.Convert("Ctrl+Shift+Alt+v")[0];
+            SetClipboardText("\n \n\necho first\r\n\r\n\t\necho second");
+            Test("echo first", Keys(chord, InputAcceptedNow));
+            Test("echo second", Keys(_.Enter));
+        }
+
+        [SkippableFact]
         public void Cut()
         {
             TestSetup(KeyMode.Cmd);

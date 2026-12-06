@@ -328,6 +328,30 @@ namespace Test
         }
 
         [SkippableFact]
+        public void IgnoreEmptyCommands()
+        {
+            TestSetup(KeyMode.Cmd);
+            Assert.False(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
+            Test("", Keys(_.Enter));
+
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {IgnoreEmptyCommands = true});
+            Assert.True(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
+            Test("echo ok", Keys(
+                _.Enter, CheckThat(() => AssertCursorLeftTopIs(0, 0)),
+                "   ", _.Enter, CheckThat(() => AssertCursorLeftTopIs(0, 0)),
+                _.Enter, "echo ok"));
+            Test("# comment", Keys("# comment"));
+            // Blank physical lines in a real command remain part of its text.
+            Test("Write-Output (\n\n42\n)", Keys(
+                "Write-Output (", _.Enter, _.Enter, "42", _.Enter, ")"));
+            Test("1\n\n2", Keys('1', _.Shift_Enter, _.Shift_Enter, '2'));
+
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {IgnoreEmptyCommands = false});
+            Assert.False(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
+            Test("", Keys(_.Enter));
+        }
+
+        [SkippableFact]
         public void AddLine()
         {
             TestSetup(KeyMode.Cmd);

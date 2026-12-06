@@ -125,6 +125,11 @@ namespace Microsoft.PowerShell
         public const bool DefaultHistorySearchCursorMovesToEnd = false;
 
         /// <summary>
+        /// Consume submissions containing only whitespace without invoking the host.
+        /// </summary>
+        public const bool DefaultIgnoreEmptyCommands = false;
+
+        /// <summary>
         /// When displaying possible completions, either display
         /// tooltips or display just the completions.
         /// </summary>
@@ -205,6 +210,7 @@ namespace Microsoft.PowerShell
             HistoryNoDuplicates = DefaultHistoryNoDuplicates;
             MaximumKillRingCount = DefaultMaximumKillRingCount;
             HistorySearchCursorMovesToEnd = DefaultHistorySearchCursorMovesToEnd;
+            IgnoreEmptyCommands = DefaultIgnoreEmptyCommands;
             ShowToolTips = DefaultShowToolTips;
             DingDuration = DefaultDingDuration;
             DingTone = DefaultDingTone;
@@ -343,6 +349,7 @@ namespace Microsoft.PowerShell
         public int MaximumHistoryCount { get; set; }
         public int MaximumKillRingCount { get; set; }
         public bool HistorySearchCursorMovesToEnd { get; set; }
+        public bool IgnoreEmptyCommands { get; set; }
         public bool ShowToolTips { get; set; }
         public int DingTone { get; set; }
         public int CompletionQueryItems { get; set; }
@@ -698,6 +705,14 @@ namespace Microsoft.PowerShell
             set => _historySearchCursorMovesToEnd = value;
         }
         internal SwitchParameter? _historySearchCursorMovesToEnd;
+
+        [Parameter]
+        public SwitchParameter IgnoreEmptyCommands
+        {
+            get => _ignoreEmptyCommands.GetValueOrDefault();
+            set => _ignoreEmptyCommands = value;
+        }
+        internal SwitchParameter? _ignoreEmptyCommands;
 
         [Parameter]
         [ValidateRange(1, int.MaxValue)]
