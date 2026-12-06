@@ -95,6 +95,7 @@ namespace Microsoft.PowerShell
         // or a failed submission occurs with typeahead, discard the remaining
         // burst rather than allowing subsequent Enter keys to execute it.
         private bool _pasteInputPendingAtSubmission;
+        private bool _uncheckedPastePendingAtSubmission;
         private volatile bool _discardPasteOnNextRead;
         private bool _prioritizedPasteCancel;
         private const int PasteCancellationQuietMilliseconds = 150;
@@ -169,7 +170,15 @@ namespace Microsoft.PowerShell
                     LastPasteDiagnostic += $"; latest={record.Exception?.GetType().Name}/{record.CategoryInfo.Category}" +
                         $"; errorHistory={record.InvocationInfo?.HistoryId}; invocationType={record.InvocationInfo?.MyCommand?.CommandType}";
             }
-            if (PasteExecutionClassifier.ShouldDiscard(decision))
+            // The unchecked override belongs to this clipboard burst, not the
+            // session. A positively identified host interruption still cancels.
+            if (_singleton._uncheckedPastePendingAtSubmission &&
+                decision != PasteExecutionClassifier.Decision.StopInterrupted)
+            {
+                LastPasteDecision = "ContinueUnchecked";
+                LastPasteDiagnostic += "; classified=" + decision;
+            }
+            else if (PasteExecutionClassifier.ShouldDiscard(decision))
                 _singleton._discardPasteOnNextRead = true;
 
             // We've classified this particular submission. Do not let the old
@@ -481,6 +490,11 @@ namespace Microsoft.PowerShell
                 // line to be restored next time ReadLine is called, clear the buffer and throw an
                 // exception so we can return an empty string.
                 _singleton._queuedKeys.Dequeue();
+                if (_singleton._queuedKeys.Any(k => k.PasteText != null))
+                {
+                    _singleton._queuedKeys.Clear();
+                    _singleton._discardPasteOnNextRead = true;
+                }
                 _singleton.SaveCurrentLine();
                 _singleton._getNextHistoryIndex = _singleton._history.Count;
                 _singleton._current = 0;
@@ -567,10 +581,17 @@ namespace Microsoft.PowerShell
             // typeahead reports failure. A null status is not evidence of failure.
             if (_singleton._pasteInputPendingAtSubmission && lastRunStatus == false)
             {
-                _singleton._discardPasteOnNextRead = true;
-                LastPasteDecision = "StopNoEvidence";
+                if (_singleton._uncheckedPastePendingAtSubmission)
+                    LastPasteDecision = "ContinueUncheckedNoEvidence";
+                else
+                {
+                    _singleton._discardPasteOnNextRead = true;
+                    LastPasteDecision = "StopNoEvidence";
+                }
             }
             _singleton._pasteInputPendingAtSubmission = false;
+            _singleton._uncheckedPastePendingAtSubmission = false;
+            _singleton._pasteSubmissionSnapshot = null;
 
             if (lastRunStatus.HasValue)
             {
@@ -724,6 +745,10 @@ namespace Microsoft.PowerShell
                     {
                         _prioritizedPasteCancel = false;
                         CancelLine();
+                    }
+                    else if (key.PasteText != null)
+                    {
+                        ProcessUncheckedPasteLine(key);
                     }
                     else
                     {

@@ -325,6 +325,25 @@ namespace Test
         }
 
         [SkippableFact]
+        public void PasteUnchecked()
+        {
+            TestSetup(KeyMode.Cmd);
+            var chord = ConsoleKeyChordConverter.Convert("Ctrl+Shift+Alt+v")[0];
+
+            // A trailing newline submits a command; a final unterminated
+            // clipboard line stays editable until the user presses Enter.
+            SetClipboardText("echo first\r\necho second\necho third");
+            Test("echo first", Keys(chord, InputAcceptedNow));
+            Test("echo second", Keys(InputAcceptedNow));
+            Test("echo third", Keys(_.Enter));
+
+            // Incomplete syntax accumulates in the buffer rather than
+            // submitting separately. Tabs are data, not completion keys.
+            SetClipboardText("Write-Output (\r\n'a\tb'\r\n)");
+            Test("Write-Output (\n'a\tb'\n)", Keys(chord));
+        }
+
+        [SkippableFact]
         public void Cut()
         {
             TestSetup(KeyMode.Cmd);

@@ -687,6 +687,58 @@ namespace Microsoft.PowerShell
         }
 
         /// <summary>
+        /// Paste clipboard lines sequentially without automatic stop-on-error.
+        /// Newlines submit complete input; incomplete input continues normally.
+        /// Ctrl+C still cancels the pending clipboard burst.
+        /// </summary>
+        public static void PasteUnchecked(ConsoleKeyInfo? key = null, object arg = null)
+        {
+            string text = Clipboard.GetText();
+            if (string.IsNullOrEmpty(text)) return;
+            _singleton.QueueUncheckedPaste(text);
+        }
+
+        private void QueueUncheckedPaste(string text)
+        {
+            // The editor is still LF-based. Treat each clipboard newline as one
+            // Enter; unlike simulated keys, literal tabs and other characters
+            // are inserted as text rather than invoking key bindings.
+            text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            var existing = _queuedKeys.ToArray();
+            _queuedKeys.Clear();
+            int start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] != '\n') continue;
+                _queuedKeys.Enqueue(PSKeyInfo.UncheckedPaste(text.Substring(start, i - start), submit: true));
+                start = i + 1;
+            }
+            if (start < text.Length)
+                _queuedKeys.Enqueue(PSKeyInfo.UncheckedPaste(text.Substring(start), submit: false));
+            foreach (var queued in existing) _queuedKeys.Enqueue(queued);
+        }
+
+        private void ProcessUncheckedPasteLine(PSKeyInfo key)
+        {
+            using var disabled = _prediction.DisableScoped();
+            _prediction.ActiveView.Clear(cursorAtEol: _current == _buffer.Length);
+            if (_visualSelectionCommandCount > 0)
+            {
+                GetRegion(out var start, out var length);
+                _visualSelectionCommandCount = 0;
+                Replace(start, length, key.PasteText);
+            }
+            else if (key.PasteText.Length != 0)
+            {
+                Insert(key.PasteText);
+            }
+            // Bypass editor command validation for this explicit paste mode,
+            // but still let the parser handle incomplete constructs.
+            if (key.PasteSubmit)
+                AcceptLineImpl(validate: false);
+        }
+
+        /// <summary>
         /// Copy selected region to the system clipboard.  If no region is selected, copy the whole line.
         /// </summary>
         public static void Copy(ConsoleKeyInfo? key = null, object arg = null)

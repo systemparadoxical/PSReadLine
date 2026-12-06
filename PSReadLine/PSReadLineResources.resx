@@ -219,6 +219,9 @@
   <data name="PasteDescription" xml:space="preserve">
     <value>Paste text from the system clipboard</value>
   </data>
+  <data name="PasteUncheckedDescription" xml:space="preserve">
+    <value>Paste clipboard lines sequentially without automatic stop-on-error; Ctrl+C cancels the remaining input</value>
+  </data>
   <data name="PossibleCompletionsDescription" xml:space="preserve">
     <value>Display the possible completions without changing the input</value>
   </data>

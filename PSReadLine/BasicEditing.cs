@@ -87,6 +87,8 @@ namespace Microsoft.PowerShell
                 _singleton._discardPasteOnNextRead = true;
             }
             _singleton._pasteInputPendingAtSubmission = false;
+            _singleton._uncheckedPastePendingAtSubmission = false;
+            _singleton._pasteSubmissionSnapshot = null;
             _singleton.ClearStatusMessage(false);
             _singleton._current = _singleton._buffer.Length;
 
@@ -396,6 +398,7 @@ namespace Microsoft.PowerShell
             // Clear the prediction view if there is one.
             _prediction.ActiveView.Clear(cursorAtEol: true);
 
+            _uncheckedPastePendingAtSubmission = _queuedKeys.Any(k => k.PasteText != null);
             _pasteInputPendingAtSubmission = _queuedKeys.Count > 0 || _console.KeyAvailable;
             _console.Write("\n");
             _inputAccepted = true;

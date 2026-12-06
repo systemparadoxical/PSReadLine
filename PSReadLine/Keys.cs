@@ -26,6 +26,13 @@ namespace Microsoft.PowerShell
         internal static PSKeyInfo WithShiftCtrl(ConsoleKey key) => new PSKeyInfo("Shift+Ctrl+" + key) { Control = true, Shift = true };
         internal static PSKeyInfo WithCtrlAlt(char c) => new PSKeyInfo("Ctrl+Alt+" + c) { Control = true, Alt = true };
 
+        // Private input-queue records, not physical keys. InputLoop handles
+        // these before invoking the ordinary key dispatcher.
+        internal string PasteText { get; private set; }
+        internal bool PasteSubmit { get; private set; }
+        internal static PSKeyInfo UncheckedPaste(string text, bool submit) =>
+            new PSKeyInfo("UncheckedPaste") { PasteText = text, PasteSubmit = submit };
+
         public override string ToString() => KeyStr;
 
         public char KeyChar
@@ -186,6 +193,9 @@ namespace Microsoft.PowerShell
             }
 
             var consoleKey = key.Key;
+            // Ctrl+Alt+Shift+V is a control chord, not printable AltGr text.
+            if (consoleKey == ConsoleKey.V && isCtrl && isAlt && isShift && char.IsControl(key.KeyChar))
+                return "Ctrl+Alt+V";
             switch (consoleKey)
             {
                 // Keys we definitely bind or might bind.
@@ -605,6 +615,7 @@ namespace Microsoft.PowerShell
 
         public static PSKeyInfo CtrlShiftC          = Ctrl('C'); // !Linux
         public static PSKeyInfo CtrlShiftV          = Ctrl('V'); // Requires terminal support for distinct chord.
+        public static PSKeyInfo CtrlAltShiftV       = CtrlAlt('V');
         public static PSKeyInfo CtrlShiftEnter      = CtrlShift(ConsoleKey.Enter);
         public static PSKeyInfo CtrlShiftLeftArrow  = CtrlShift(ConsoleKey.LeftArrow);
         public static PSKeyInfo CtrlShiftRightArrow = CtrlShift(ConsoleKey.RightArrow);
