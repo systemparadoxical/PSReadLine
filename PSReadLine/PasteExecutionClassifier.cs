@@ -20,7 +20,8 @@ namespace Microsoft.PowerShell
             StopInterrupted,
             StopPipelineFailure,
             StopUnclassifiedFailure,
-            ContinueNativeExit
+            ContinueNativeExit,
+            ContinueNoOperation
         }
 
         private enum ExplicitAction { None, SilentlyContinue, Ignore, Continue }
@@ -249,13 +250,41 @@ namespace Microsoft.PowerShell
 
         public static bool ShouldDiscard(Decision decision) =>
             decision != Decision.ContinueSuccess && decision != Decision.ContinueUnknownStatus &&
-            decision != Decision.ContinueExplicitErrorAction && decision != Decision.ContinueNativeExit;
+            decision != Decision.ContinueExplicitErrorAction && decision != Decision.ContinueNativeExit &&
+            decision != Decision.ContinueNoOperation;
+
+        // A comment-only submission can inherit $? from the preceding command
+        // in ConsoleHost. It is not evidence of a second failure. Only ordinary
+        // comments and whitespace qualify; leave #requires to the engine.
+        private static bool IsNoOperation(Token[] tokens)
+        {
+            foreach (var token in tokens)
+            {
+                if (token.Kind == TokenKind.Comment)
+                {
+                    if (token.Text.TrimStart().StartsWith("#requires", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    continue;
+                }
+                if (token.Kind != TokenKind.NewLine && token.Kind != TokenKind.EndOfInput)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool HasUnchangedErrors(object[] before, object[] after)
+        {
+            if (before == null || after == null || before.Length != after.Length) return false;
+            for (int i = 0; i < before.Length; i++)
+                if (!ReferenceEquals(Unwrap(before[i]), Unwrap(after[i]))) return false;
+            return true;
+        }
 
         public static Decision Classify(string command, long previousHistoryId, bool? lastRunStatus,
             HistoryInfo history, object[] before, object[] after, CommandInfo resolvedIgnoreCmdlet = null,
             bool? nativeErrorPreference = null, CommandInfo resolvedNative = null, int? nativeExitCode = null)
         {
-            var ast = Parser.ParseInput(command ?? "", out _, out var parseErrors);
+            var ast = Parser.ParseInput(command ?? "", out var tokens, out var parseErrors);
             if (parseErrors.Length != 0) return Decision.StopParseError;
 
             // The latest history item must be the submitted command, not a stale
@@ -269,6 +298,10 @@ namespace Microsoft.PowerShell
                 if (history.ExecutionStatus == PipelineState.Failed)
                     return Decision.StopPipelineFailure;
             }
+
+            if (IsNoOperation(tokens) && HasUnchangedErrors(before, after) &&
+                (fresh ? history.ExecutionStatus == PipelineState.Completed : true))
+                return Decision.ContinueNoOperation;
 
             // As before, successful or unknown status does not imply failure.
             // A positively identified parse or pipeline failure above wins.

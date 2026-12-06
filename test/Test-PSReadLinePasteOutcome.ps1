@@ -33,6 +33,10 @@ $cases = @(
     @{ Name='Missing process: ordinary error'; Text="Get-Process $missing"; Continue=$false },
     @{ Name='Missing process: SilentlyContinue'; Text="Get-Process $missing -ErrorAction SilentlyContinue"; Continue=$true; Explicit=$true },
     @{ Name='Repeated suppressed error (stale-record check)'; Text="Get-Process $missing -ErrorAction SilentlyContinue"; Continue=$true; Explicit=$true },
+    @{ Name='Comment after suppressed error, inherited false status'; Text='# Connectivity through different addresses'; Continue=$true; ForceStatus=$false; ExpectedDecision='ContinueNoOperation' },
+    @{ Name='Block comment and whitespace, inherited false status'; Text="<# comment #>`n  "; Continue=$true; ForceStatus=$false; ExpectedDecision='ContinueNoOperation' },
+    @{ Name='Blank submission, inherited false status'; Text='   '; Continue=$true; ForceStatus=$false; ExpectedDecision='ContinueNoOperation' },
+    @{ Name='Executable input with inherited false status'; Text="Get-Process $missing"; Continue=$false; ForceStatus=$false },
     @{ Name='Suppressed error: alias/colon/quotes'; Text="Get-Process $missing -ea:'SilentlyContinue'"; Continue=$true; Explicit=$true },
     @{ Name='Missing process: explicit Continue'; Text="Get-Process $missing -ErrorAction Continue"; Continue=$true; Explicit=$true },
     @{ Name='Missing process: Ignore'; Text="Get-Process $missing -ErrorAction Ignore"; Continue=$true },
@@ -142,11 +146,17 @@ try {
         $after = Get-ErrorSnapshot
         $history = Get-LastHistory
         $nativeExit = $rs.SessionStateProxy.GetVariable('LASTEXITCODE')
+        # The isolated runspace may reset $? for a comment when ConsoleHost
+        # does not. Explicitly reproduce that observed host input.
+        $classifierStatus = if ($case.ContainsKey('ForceStatus')) { $case.ForceStatus } else { $status }
         $decision = [Microsoft.PowerShell.PasteExecutionClassifier]::Classify(
-            $case.Text, $priorId, $status, $history, $before, $after, $ignoreCmdlet,
+            $case.Text, $priorId, $classifierStatus, $history, $before, $after, $ignoreCmdlet,
             $nativePreference, $nativeCommand, $nativeExit)
         $continued = ![Microsoft.PowerShell.PasteExecutionClassifier]::ShouldDiscard($decision)
         $pass = $continued -eq $case.Continue
+        if ($case.ContainsKey('ExpectedDecision')) {
+            $pass = $pass -and $decision.ToString() -eq $case.ExpectedDecision
+        }
         if ($case.ContainsKey('Explicit')) {
             $pass = $pass -and !$status -and $decision.ToString() -eq 'ContinueExplicitErrorAction'
         }
@@ -158,7 +168,7 @@ try {
         }
         $latest = if ($after.Count) { $after[0] } else { $null }
         $results.Add([pscustomobject]@{
-            Test = $case.Name; Pass = $pass; Status = $status; Pipeline = $state
+            Test = $case.Name; Pass = $pass; Status = $classifierStatus; Pipeline = $state
             History = if ($history) { "$($history.Id):$($history.ExecutionStatus)" } else { 'None' }
             Decision = [string]$decision
             ErrorId = if ($latest -is [System.Management.Automation.ErrorRecord]) { $latest.FullyQualifiedErrorId } else { $null }
