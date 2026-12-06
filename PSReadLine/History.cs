@@ -100,6 +100,7 @@ namespace Microsoft.PowerShell
         private int _recallHistoryCommandCount;
         private int _anyHistoryCommandCount;
         private string _searchHistoryPrefix;
+        private bool _historySearchStartedEmpty;
         // When cycling through history, the current line (not yet added to history)
         // is saved here so it can be restored.
         private readonly HistoryItem _savedCurrentLine;
@@ -1106,6 +1107,7 @@ namespace Microsoft.PowerShell
                     return;
                 }
 
+                _historySearchStartedEmpty = _buffer.Length == 0;
                 _searchHistoryPrefix = _buffer.ToString(0, _current);
                 _emphasisStart = 0;
                 _emphasisLength = _current;
@@ -1162,7 +1164,7 @@ namespace Microsoft.PowerShell
                 _currentHistoryIndex = newHistoryIndex;
                 var moveCursor = InViCommandMode()
                     ? HistoryMoveCursor.ToBeginning
-                    : Options.HistorySearchCursorMovesToEnd
+                    : (Options.HistorySearchCursorMovesToEnd || _historySearchStartedEmpty)
                         ? HistoryMoveCursor.ToEnd
                         : HistoryMoveCursor.DontMove;
                 UpdateFromHistory(moveCursor);
