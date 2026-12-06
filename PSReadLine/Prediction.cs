@@ -433,7 +433,7 @@ namespace Microsoft.PowerShell
             internal Prediction(PSConsoleReadLine singleton)
             {
                 _singleton = singleton;
-                SetViewStyle(PSConsoleReadLineOptions.DefaultPredictionViewStyle);
+                SetViewStyle(_singleton._options.PredictionViewStyle);
             }
 
             /// <summary>

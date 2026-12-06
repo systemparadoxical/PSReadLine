@@ -473,8 +473,21 @@ namespace Microsoft.PowerShell
                 {
                     if (inSelectedRegion)
                     {
-                        // Turn off inverse before end of line, turn on after continuation prompt
-                        _consoleBufferLines[currentLogicalLine].Append(VTColorUtils.AnsiReset);
+                        // Draw a selected newline as one highlighted blank cell
+                        // at the end of its logical line. This is render-only,
+                        // not a buffer character or a new cursor stop. Never
+                        // fill the last cell or wrap a line just for the marker.
+                        var line = _consoleBufferLines[currentLogicalLine];
+                        bool firstLine = currentLogicalLine == 0;
+                        var data = new RenderedLineData(line.ToString(), firstLine);
+                        int physicalLines = data.PhysicalLineCount(_console.BufferWidth, _initialX, out int lastWidth);
+                        int occupied = lastWidth + (firstLine && physicalLines == 1 ? _initialX : 0);
+                        if (occupied < _console.BufferWidth - 1)
+                        {
+                            line.Append(' ');
+                        }
+                        // Turn off selection before end of line; resume after prompt.
+                        line.Append(VTColorUtils.AnsiReset);
                     }
 
                     NextBufferLine(_consoleBufferLines, ref currentLogicalLine);

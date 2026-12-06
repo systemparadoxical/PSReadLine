@@ -548,6 +548,52 @@ namespace Test
                 _.Delete));
         }
 
+        [SkippableFact]
+        public void SelectNewlines()
+        {
+            Skip.If(ScreenReaderModeEnabled, "Screen reader mode does not render selection colors.");
+            TestSetup(KeyMode.Cmd);
+            string prompt = PSConsoleReadLine.GetOptions().ContinuationPrompt;
+            var promptColor = Tuple.Create(_console.ForegroundColor, _console.BackgroundColor);
+
+            // All-newline selections have a visible cell on every selected line.
+            Test("", Keys(
+                _.Shift_Enter, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(3, Selected(" "), NextLine,
+                        promptColor, prompt, Selected(" "), NextLine, promptColor, prompt);
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal("\n\n", input);
+                    Assert.Equal(2, cursor);
+                }),
+                _.Delete));
+
+            // Select only a newline, then deselect it: no literal space is added.
+            Test("echo x\necho y", Keys(
+                "echo x\necho y", _.Home, _.Shift_LeftArrow,
+                CheckThat(() => {
+                    AssertScreenIs(2, TokenClassification.Command, "echo",
+                        TokenClassification.None, " x", Selected(" "), NextLine,
+                        promptColor, prompt, TokenClassification.Command, "echo",
+                        TokenClassification.None, " y");
+                }),
+                _.RightArrow,
+                CheckThat(() => AssertScreenIs(2,
+                    TokenClassification.Command, "echo", TokenClassification.None, " x",
+                    NextLine, promptColor, prompt, TokenClassification.Command, "echo",
+                    TokenClassification.None, " y"))));
+
+            // Do not add a display-only cell when the line is already full.
+            string fullLine = new string('x', _console.BufferWidth);
+            Test("", Keys(fullLine, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => {
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal(fullLine + "\n", input);
+                    Assert.Equal(input.Length, cursor);
+                    AssertCursorLeftTopIs(prompt.Length, 1);
+                }), _.Delete));
+        }
+
         public void Debug()
         {
             while (!System.Diagnostics.Debugger.IsAttached)
