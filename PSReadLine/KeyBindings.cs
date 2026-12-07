@@ -207,7 +207,7 @@ namespace Microsoft.PowerShell
                 { Keys.CtrlL,                  MakeKeyHandler(ClearScreen,               "ClearScreen") },
                 { Keys.CtrlR,                  MakeKeyHandler(ReverseSearchHistory,      "ReverseSearchHistory") },
                 { Keys.CtrlS,                  MakeKeyHandler(ForwardSearchHistory,      "ForwardSearchHistory") },
-                { Keys.CtrlV,                  MakeKeyHandler(Paste,                     "Paste") },
+                { Keys.CtrlV,                  MakeKeyHandler(PasteSequential, "PasteSequential") },
                 { Keys.CtrlShiftV,             MakeKeyHandler(Paste,                     "Paste") },
                 { Keys.CtrlAltShiftV,             MakeKeyHandler(PasteUnchecked, "PasteUnchecked") },
                 { Keys.CtrlAltV,               MakeKeyHandler(RecoverStoppedPaste, "RecoverStoppedPaste") },
