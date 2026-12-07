@@ -127,7 +127,39 @@ namespace Microsoft.PowerShell
         public static string LastPasteOutcome => LastPasteDecision + "; " + LastPasteDiagnostic;
         public static string LastPasteStopDiagnostic { get; private set; } = "";
 
-        private const string PasteStopNotice = "Paste stopped; discarding remaining queued input.";
+        private SuspendedPaste _suspendedPaste;
+        private Guid? _suspendedPasteRunspace;
+        private const string PasteStopNotice = "Paste stopped; no recoverable input.";
+
+        private string GetPasteStopNotice()
+        {
+            var paste = _suspendedPaste;
+            if (paste == null) return PasteStopNotice;
+            var statements = paste.StatementCount;
+            string count = statements.HasValue ? $", {statements.Value} statements" : ", statements unknown";
+            return $"Paste stopped: {paste.LineCount} lines{count} retained. Ctrl+Alt+V: edit; Ctrl+Alt+R: resume.";
+        }
+
+        private void ForgetSuspendedPaste()
+        {
+            _suspendedPaste = null;
+            _suspendedPasteRunspace = null;
+        }
+
+        private void CompletePasteStop()
+        {
+            _suspendedPasteRunspace = _runspace?.InstanceId;
+            if (_statusIsErrorMessage)
+            {
+                _pasteStopNoticePending = false;
+                _statusBuffer.Append(" ").Append(GetPasteStopNotice());
+                Render(force: true);
+            }
+            else
+            {
+                ShowPasteStopNotice();
+            }
+        }
         private bool _pasteStopNoticePending;
         private bool _showingPasteStopNotice;
 
@@ -142,7 +174,7 @@ namespace Microsoft.PowerShell
             if (!_pasteStopNoticePending) return;
             _pasteStopNoticePending = false;
             if (_statusLinePrompt != null) return;
-            _statusLinePrompt = PasteStopNotice;
+            _statusLinePrompt = GetPasteStopNotice();
             _showingPasteStopNotice = true;
             Render(force: true);
         }
@@ -220,9 +252,15 @@ namespace Microsoft.PowerShell
             _singleton._pasteInputPendingAtSubmission = false;
         }
 
-        private void DrainCancelledPaste()
+        private void DrainCancelledPaste(bool retain = false)
         {
+            // The reader thread owns the input queue during this operation.
+            // Retain only literal text, never executable key bindings.
+            var capture = retain ? new SuspendedPaste.Capture() : null;
+            if (capture != null)
+                foreach (var key in _queuedKeys) capture.Add(key);
             _queuedKeys.Clear();
+            if (retain) ForgetSuspendedPaste();
             var quiet = Stopwatch.StartNew();
             while (true)
             {
@@ -239,7 +277,8 @@ namespace Microsoft.PowerShell
                 }
                 while (_charMap.KeyAvailable)
                 {
-                    _charMap.ReadKey();
+                    var key = PSKeyInfo.FromConsoleKeyInfo(_charMap.ReadKey());
+                    capture?.Add(key);
                     consumed = true;
                 }
 
@@ -249,6 +288,7 @@ namespace Microsoft.PowerShell
                 }
                 else if (quiet.ElapsedMilliseconds >= PasteCancellationQuietMilliseconds)
                 {
+                    if (capture != null) _suspendedPaste = capture.Finish();
                     return;
                 }
 
@@ -265,11 +305,20 @@ namespace Microsoft.PowerShell
             if (_discardPasteOnNextRead)
             {
                 _discardPasteOnNextRead = false;
-                DrainCancelledPaste();
+                bool retain = _pasteStopNoticePending && LastPasteDecision != "StopInterrupted";
+                DrainCancelledPaste(retain);
                 if (_closingWaitHandle.WaitOne(0) || _cancelReadCancellationToken.IsCancellationRequested)
                 {
                     // ReadKey expects a dummy key when the host cancels its read.
                     _queuedKeys.Enqueue(Keys.CtrlC);
+                    return;
+                }
+                if (_pasteStopNoticePending)
+                {
+                    if (!retain) ForgetSuspendedPaste();
+                    // Wake the foreground editor now, rather than blocking
+                    // for another physical key before showing the counts.
+                    _queuedKeys.Enqueue(PSKeyInfo.PasteDrainComplete());
                     return;
                 }
             }
@@ -776,8 +825,13 @@ namespace Microsoft.PowerShell
 
                 try
                 {
-                    ShowPasteStopNotice();
+                    if (!_discardPasteOnNextRead) ShowPasteStopNotice();
                     var key = ReadKey();
+                    if (key.IsPasteDrainComplete)
+                    {
+                        CompletePasteStop();
+                        continue;
+                    }
                     DismissPasteStopNotice(render: true);
                     if (_prioritizedPasteCancel && key.Equals(Keys.CtrlC))
                     {
@@ -786,7 +840,7 @@ namespace Microsoft.PowerShell
                     }
                     else if (key.PasteText != null)
                     {
-                        ProcessUncheckedPasteLine(key);
+                        ProcessQueuedPasteLine(key);
                     }
                     else
                     {
@@ -988,6 +1042,7 @@ namespace Microsoft.PowerShell
         {
             _engineIntrinsics = engineIntrinsics;
             _runspace = runspace;
+            if (_suspendedPasteRunspace != runspace?.InstanceId) ForgetSuspendedPaste();
 
             // The directory separator to be used for tab completion may change depending on
             // whether we are working with a remote Runspace.

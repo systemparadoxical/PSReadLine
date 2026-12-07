@@ -210,6 +210,8 @@ namespace Microsoft.PowerShell
                 { Keys.CtrlV,                  MakeKeyHandler(Paste,                     "Paste") },
                 { Keys.CtrlShiftV,             MakeKeyHandler(Paste,                     "Paste") },
                 { Keys.CtrlAltShiftV,             MakeKeyHandler(PasteUnchecked, "PasteUnchecked") },
+                { Keys.CtrlAltV,               MakeKeyHandler(RecoverStoppedPaste, "RecoverStoppedPaste") },
+                { Keys.CtrlAltR,               MakeKeyHandler(ResumeStoppedPaste, "ResumeStoppedPaste") },
                 { Keys.ShiftInsert,            MakeKeyHandler(Paste,                     "Paste") },
                 { Keys.CtrlX,                  MakeKeyHandler(Cut,                       "Cut") },
                 { Keys.CtrlY,                  MakeKeyHandler(Redo,                      "Redo") },
@@ -306,6 +308,8 @@ namespace Microsoft.PowerShell
                 { Keys.CtrlT,                  MakeKeyHandler(SwapCharacters,            "SwapCharacters") },
                 { Keys.CtrlShiftV,             MakeKeyHandler(Paste,                     "Paste") },
                 { Keys.CtrlAltShiftV,             MakeKeyHandler(PasteUnchecked, "PasteUnchecked") },
+                { Keys.CtrlAltV,               MakeKeyHandler(RecoverStoppedPaste, "RecoverStoppedPaste") },
+                { Keys.CtrlAltR,               MakeKeyHandler(ResumeStoppedPaste, "ResumeStoppedPaste") },
                 { Keys.CtrlU,                  MakeKeyHandler(BackwardKillInput,         "BackwardKillInput") },
                 { Keys.CtrlX,                  MakeKeyHandler(Chord,                     "ChordFirstKey") },
                 { Keys.CtrlW,                  MakeKeyHandler(UnixWordRubout,            "UnixWordRubout") },
@@ -445,6 +449,8 @@ namespace Microsoft.PowerShell
             case nameof(KillWord):
             case nameof(Paste):
             case nameof(PasteUnchecked):
+            case nameof(RecoverStoppedPaste):
+            case nameof(ResumeStoppedPaste):
             case nameof(PasteAfter):
             case nameof(PasteBefore):
             case nameof(PrependAndAccept):

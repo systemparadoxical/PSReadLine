@@ -338,7 +338,7 @@ namespace Test
             {
                 Test("echo ok", Keys(
                     CheckThat(() => AssertScreenIs(2, NextLine,
-                        TokenClassification.None, "Paste stopped; discarding remaining queued input.")),
+                        TokenClassification.None, "Paste stopped; no recoverable input.")),
                     "echo ok",
                     CheckThat(() => AssertScreenIs(2, TokenClassification.Command, "echo",
                         TokenClassification.None, " ok"))));

@@ -695,10 +695,10 @@ namespace Microsoft.PowerShell
         {
             string text = Clipboard.GetText();
             if (string.IsNullOrEmpty(text)) return;
-            _singleton.QueueUncheckedPaste(text);
+            _singleton.QueuePasteLines(text, bypassErrors: true);
         }
 
-        private void QueueUncheckedPaste(string text)
+        private void QueuePasteLines(string text, bool bypassErrors)
         {
             // The editor is still LF-based. Treat each clipboard newline as one
             // Enter; unlike simulated keys, literal tabs and other characters
@@ -710,15 +710,15 @@ namespace Microsoft.PowerShell
             for (int i = 0; i < text.Length; i++)
             {
                 if (text[i] != '\n') continue;
-                _queuedKeys.Enqueue(PSKeyInfo.UncheckedPaste(text.Substring(start, i - start), submit: true));
+                _queuedKeys.Enqueue(PSKeyInfo.PasteLine(text.Substring(start, i - start), submit: true, bypassErrors: bypassErrors));
                 start = i + 1;
             }
             if (start < text.Length)
-                _queuedKeys.Enqueue(PSKeyInfo.UncheckedPaste(text.Substring(start), submit: false));
+                _queuedKeys.Enqueue(PSKeyInfo.PasteLine(text.Substring(start), submit: false, bypassErrors: bypassErrors));
             foreach (var queued in existing) _queuedKeys.Enqueue(queued);
         }
 
-        private void ProcessUncheckedPasteLine(PSKeyInfo key)
+        private void ProcessQueuedPasteLine(PSKeyInfo key)
         {
             using var disabled = _prediction.DisableScoped();
             _prediction.ActiveView.Clear(cursorAtEol: _current == _buffer.Length);
@@ -732,10 +732,45 @@ namespace Microsoft.PowerShell
             {
                 Insert(key.PasteText);
             }
-            // Bypass editor command validation for this explicit paste mode,
-            // but still let the parser handle incomplete constructs.
+            // Match the normal Enter path; the post-execution classifier
+            // decides whether checked sequential input can continue.
             if (key.PasteSubmit)
                 AcceptLineImpl(validate: false);
+        }
+
+        /// <summary>
+        /// Load the suspended paste into an empty editor for review, without executing it.
+        /// </summary>
+        public static void RecoverStoppedPaste(ConsoleKeyInfo? key = null, object arg = null)
+        {
+            _singleton.RestoreStoppedPaste(resume: false);
+        }
+
+        /// <summary>
+        /// Explicitly resume the suspended paste as checked sequential input.
+        /// The failed command is not retried.
+        /// </summary>
+        public static void ResumeStoppedPaste(ConsoleKeyInfo? key = null, object arg = null)
+        {
+            _singleton.RestoreStoppedPaste(resume: true);
+        }
+
+        private void RestoreStoppedPaste(bool resume)
+        {
+            var paste = _suspendedPaste;
+            if (paste == null || _suspendedPasteRunspace != _runspace?.InstanceId ||
+                _buffer.Length != 0 || _queuedKeys.Count != 0 || _console.KeyAvailable)
+            {
+                Ding();
+                return;
+            }
+
+            DismissPasteStopNotice(render: true);
+            if (resume)
+                QueuePasteLines(paste.Text, bypassErrors: false);
+            else
+                Insert(paste.Text);
+            ForgetSuspendedPaste();
         }
 
         /// <summary>

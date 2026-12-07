@@ -30,8 +30,12 @@ namespace Microsoft.PowerShell
         // these before invoking the ordinary key dispatcher.
         internal string PasteText { get; private set; }
         internal bool PasteSubmit { get; private set; }
-        internal static PSKeyInfo UncheckedPaste(string text, bool submit) =>
-            new PSKeyInfo("UncheckedPaste") { PasteText = text, PasteSubmit = submit };
+        internal bool PasteBypassErrors { get; private set; }
+        internal bool IsPasteDrainComplete { get; private set; }
+        internal static PSKeyInfo PasteLine(string text, bool submit, bool bypassErrors) =>
+            new PSKeyInfo("PasteLine") { PasteText = text, PasteSubmit = submit, PasteBypassErrors = bypassErrors };
+        internal static PSKeyInfo PasteDrainComplete() =>
+            new PSKeyInfo("PasteDrainComplete") { IsPasteDrainComplete = true };
 
         public override string ToString() => KeyStr;
 
@@ -616,6 +620,8 @@ namespace Microsoft.PowerShell
         public static PSKeyInfo CtrlShiftC          = Ctrl('C'); // !Linux
         public static PSKeyInfo CtrlShiftV          = Ctrl('V'); // Requires terminal support for distinct chord.
         public static PSKeyInfo CtrlAltShiftV       = CtrlAlt('V');
+        public static PSKeyInfo CtrlAltV            = CtrlAlt('v');
+        public static PSKeyInfo CtrlAltR            = CtrlAlt('r');
         public static PSKeyInfo CtrlShiftEnter      = CtrlShift(ConsoleKey.Enter);
         public static PSKeyInfo CtrlShiftLeftArrow  = CtrlShift(ConsoleKey.LeftArrow);
         public static PSKeyInfo CtrlShiftRightArrow = CtrlShift(ConsoleKey.RightArrow);
