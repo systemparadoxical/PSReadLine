@@ -264,7 +264,7 @@ function Save-WorkingTreeToLocalPatch
     if ($LASTEXITCODE -ne 1) { throw 'Could not inspect staged changes.' }
 
     if ($localCommitCount -eq 0) {
-        Invoke-Git commit -m $LocalCommitMessage
+        Invoke-Git -Arguments @('commit', '-m', $LocalCommitMessage)
     }
     else {
         # Amend the current tip first. If there are multiple local commits they
@@ -297,7 +297,7 @@ function Collapse-LocalCommits
     & git -C $RepoDir diff --cached --quiet --
     if ($LASTEXITCODE -eq 0) { return }
     if ($LASTEXITCODE -ne 1) { throw 'Could not inspect squashed changes.' }
-    Invoke-Git commit -m $LocalCommitMessage
+    Invoke-Git -Arguments @('commit', '-m', $LocalCommitMessage)
 }
 
 
@@ -587,9 +587,9 @@ function Publish-DevToStable {
         throw 'Dev is missing current upstream/master. Integrate upstream and retest before promotion.'
     }
     if ($stable -cne $upstream) {
-        $parents = (Get-GitScalar rev-list --parents -n 1 $stable) -split ' '
+        $parents = (Get-GitScalar -Arguments @('rev-list', '--parents', '-n', '1', $stable)) -split ' '
         if ($parents.Count -ne 2 -or -not (Test-Ancestor $parents[1] $upstream) -or
-            (Get-GitScalar log -1 --format=%s $stable) -cne $LocalCommitMessage) {
+            (Get-GitScalar -Arguments @('log', '-1', '--format=%s', $stable)) -cne $LocalCommitMessage) {
             throw 'Master is not a recognized single customization commit. Reconcile manually.'
         }
     }
@@ -599,7 +599,7 @@ function Publish-DevToStable {
         # of dev. Its recorded source must still be in dev history AND have
         # exactly the same tree; an amended master with independent changes
         # must never be silently overwritten.
-        $trailers = @(Get-GitLines log -1 '--format=%(trailers:key=Promoted-Dev,valueonly)' $stable |
+        $trailers = @(Get-GitLines -Arguments @('log', '-1', '--format=%(trailers:key=Promoted-Dev,valueonly)', $stable) |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($trailers.Count -ne 1 -or $trailers[0] -cnotmatch '^[0-9a-f]{40}$') {
             throw 'Master is not an ancestor of dev and has no valid promotion provenance. Reconcile manually.'
@@ -619,7 +619,7 @@ function Publish-DevToStable {
     # The commit points to the exact tested dev tree, not a merge result.
     Save-RecoveryRef 'pre-promotion-master' $stable
     Save-RecoveryRef 'promotion-dev' $head
-    $promoted = Get-GitScalar commit-tree $devTree -p $upstream -m $LocalCommitMessage -m "Promoted-Dev: $head"
+    $promoted = Get-GitScalar -Arguments @('commit-tree', $devTree, '-p', $upstream, '-m', $LocalCommitMessage, '-m', "Promoted-Dev: $head")
     if ((Get-GitScalar rev-parse "$promoted^{tree}") -cne $devTree) { throw 'Promotion tree verification failed.' }
     Save-RecoveryRef 'promotion-candidate' $promoted
     # Check both remote tips again; the actual master write uses an exact lease.
