@@ -594,6 +594,27 @@ namespace Test
                 }), _.Delete));
         }
 
+        [SkippableFact]
+        public void MultilineSelectionDismissesListPrediction()
+        {
+            Skip.If(ScreenReaderModeEnabled, "List view is not supported in screen reader mode.");
+            TestSetup(KeyMode.Cmd);
+            using var prediction = SetPrediction(PredictionSource.History, PredictionViewStyle.ListView);
+            SetHistory("echo first\necho second\necho third");
+            string continuation = PSConsoleReadLine.GetOptions().ContinuationPrompt;
+            var promptColor = Tuple.Create(_console.ForegroundColor, _console.BackgroundColor);
+
+            Test("", Keys("echo first\necho second", _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(4, Selected("echo first "), NextLine,
+                        promptColor, continuation, Selected("echo second"), NextLine, NextLine);
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal("echo first\necho second", input);
+                    Assert.Equal(input.Length, cursor);
+                }),
+                _.Delete));
+        }
+
         public void Debug()
         {
             while (!System.Diagnostics.Debugger.IsAttached)

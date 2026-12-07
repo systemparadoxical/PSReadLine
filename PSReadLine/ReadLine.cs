@@ -383,12 +383,6 @@ namespace Microsoft.PowerShell
                         break;
                     }
 
-                    // On Windows the foreground editor can repaint while
-                    // the background reader waits. Unix console reads may
-                    // hold the console lock; there we refresh on the next key.
-                    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-                        _singleton.RefreshSelectedNewlinesAfterResize();
-
                     if (_handleIdleOverride is not null)
                     {
                         _handleIdleOverride(_singleton._cancelReadCancellationToken);
@@ -761,7 +755,6 @@ namespace Microsoft.PowerShell
                 try
                 {
                     var key = ReadKey();
-                    RefreshSelectedNewlinesAfterResize();
                     if (_prioritizedPasteCancel && key.Equals(Keys.CtrlC))
                     {
                         _prioritizedPasteCancel = false;
@@ -1000,7 +993,7 @@ namespace Microsoft.PowerShell
             _tokens = null;
             _parseErrors = null;
             _inputAccepted = false;
-            _promptOriginColumn = _initialX = _console.CursorLeft;
+            _initialX = _console.CursorLeft;
             _initialY = _console.CursorTop;
             _initialForeground = _console.ForegroundColor;
             _initialBackground = _console.BackgroundColor;
@@ -1321,7 +1314,7 @@ namespace Microsoft.PowerShell
             string newPrompt = GetPrompt();
 
             console.Write(newPrompt);
-            _singleton._promptOriginColumn = _singleton._initialX = console.CursorLeft;
+            _singleton._initialX = console.CursorLeft;
             _singleton._initialY = console.CursorTop;
             _singleton._previousRender = _initialPrevRender;
             _singleton._previousRender.UpdateConsoleInfo(console);
