@@ -127,9 +127,31 @@ namespace Microsoft.PowerShell
         public static string LastPasteOutcome => LastPasteDecision + "; " + LastPasteDiagnostic;
         public static string LastPasteStopDiagnostic { get; private set; } = "";
 
+        private const string PasteStopNotice = "Paste stopped; discarding remaining queued input.";
+        private bool _pasteStopNoticePending;
+        private bool _showingPasteStopNotice;
+
         private static void RecordPasteStop()
         {
             LastPasteStopDiagnostic = LastPasteOutcome;
+            _singleton._pasteStopNoticePending = true;
+        }
+
+        private void ShowPasteStopNotice()
+        {
+            if (!_pasteStopNoticePending) return;
+            _pasteStopNoticePending = false;
+            if (_statusLinePrompt != null) return;
+            _statusLinePrompt = PasteStopNotice;
+            _showingPasteStopNotice = true;
+            Render(force: true);
+        }
+
+        private void DismissPasteStopNotice(bool render)
+        {
+            if (!_showingPasteStopNotice) return;
+            _showingPasteStopNotice = false;
+            ClearStatusMessage(render);
         }
 
         public static void ReportPasteEvidenceFailure(string stage, string exceptionType)
@@ -754,7 +776,9 @@ namespace Microsoft.PowerShell
 
                 try
                 {
+                    ShowPasteStopNotice();
                     var key = ReadKey();
+                    DismissPasteStopNotice(render: true);
                     if (_prioritizedPasteCancel && key.Equals(Keys.CtrlC))
                     {
                         _prioritizedPasteCancel = false;
@@ -1001,6 +1025,7 @@ namespace Microsoft.PowerShell
             _previousRender.UpdateConsoleInfo(_console);
             _previousRender.initialY = _initialY;
             _statusIsErrorMessage = false;
+            DismissPasteStopNotice(render: false);
 
             _initialOutputEncoding = _console.OutputEncoding;
             _prediction.Reset();

@@ -328,6 +328,28 @@ namespace Test
         }
 
         [SkippableFact]
+        public void PasteStopNoticeIsTransient()
+        {
+            TestSetup(KeyMode.Cmd);
+            var pending = typeof(PSConsoleReadLine).GetField("_pasteStopNoticePending",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            pending.SetValue(_psrlInstance, true);
+            try
+            {
+                Test("echo ok", Keys(
+                    CheckThat(() => AssertScreenIs(2, NextLine,
+                        TokenClassification.None, "Paste stopped; discarding remaining queued input.")),
+                    "echo ok",
+                    CheckThat(() => AssertScreenIs(2, TokenClassification.Command, "echo",
+                        TokenClassification.None, " ok"))));
+            }
+            finally
+            {
+                pending.SetValue(_psrlInstance, false);
+            }
+        }
+
+        [SkippableFact]
         public void IgnoreEmptyCommands()
         {
             TestSetup(KeyMode.Cmd);

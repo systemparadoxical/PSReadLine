@@ -322,6 +322,7 @@ namespace Microsoft.PowerShell
 
         private bool AcceptLineImpl(bool validate)
         {
+            DismissPasteStopNotice(render: true);
             if (_prediction.ActiveView is PredictionListView list && list.HasActiveSuggestion && list.DeferredSelection)
             {
                 // Load the full command for review; another Enter executes it.
@@ -400,6 +401,11 @@ namespace Microsoft.PowerShell
                     }
                     _statusLinePrompt = "";
                     _statusBuffer.Append(errorMessage);
+                    if (_pasteStopNoticePending)
+                    {
+                        _pasteStopNoticePending = false;
+                        _statusBuffer.Append(" ").Append(PasteStopNotice);
+                    }
                     _statusIsErrorMessage = true;
                     Render();
                     return false;
