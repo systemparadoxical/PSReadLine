@@ -95,6 +95,9 @@ namespace Microsoft.PowerShell
         // or a failed submission occurs with typeahead, discard the remaining
         // burst rather than allowing subsequent Enter keys to execute it.
         private bool _pasteInputPendingAtSubmission;
+        private bool _blockPasteInBuffer;
+        private bool _blockPastePendingAtSubmission;
+        private bool _blockPasteRecoveryPending;
         private bool _uncheckedPastePendingAtSubmission;
         private bool _processingUncheckedPasteLine;
         private volatile bool _discardPasteOnNextRead;
@@ -118,7 +121,8 @@ namespace Microsoft.PowerShell
 
         private PasteSubmissionSnapshot _pasteSubmissionSnapshot;
 
-        public static bool HasPendingPasteSubmission => _singleton._pasteInputPendingAtSubmission;
+        public static bool HasPendingPasteSubmission => _singleton._pasteInputPendingAtSubmission ||
+            _singleton._blockPastePendingAtSubmission;
 
         // Presentation hint for prompt functions. Do not change the host's $?
         // or pretend an ignored (unsubmitted) Enter executed successfully.
@@ -142,8 +146,10 @@ namespace Microsoft.PowerShell
             if (paste == null) return PasteStopNotice;
             var statements = paste.StatementCount;
             string count = statements.HasValue ? $", {statements.Value} statements" : ", statements unknown";
+            if (paste.ReviewOnly)
+                return $"Block paste failed: original {paste.LineCount} lines{count} retained; may have executed. Ctrl+Alt+V: review.";
             return $"Paste stopped: {paste.LineCount} lines{count} retained. Ctrl+Alt+V: edit." +
-                (statements.HasValue ? " Ctrl+Alt+R: resume." : " Review required.");
+                (paste.CanResume ? " Ctrl+Alt+R: resume." : " Review required.");
         }
 
         private void ForgetSuspendedPaste()
@@ -152,12 +158,26 @@ namespace Microsoft.PowerShell
             _suspendedPasteRunspace = null;
         }
 
+        private void RetainBlockForReview(string text, Guid? runspaceId)
+        {
+            ForgetSuspendedPaste();
+            if (!string.IsNullOrEmpty(text) && text.Length <= SuspendedPaste.Capture.MaxChars)
+            {
+                _suspendedPaste = new SuspendedPaste(text, reviewOnly: true);
+                _suspendedPasteRunspace = runspaceId;
+            }
+            _blockPasteRecoveryPending = true;
+            // Drain any typeahead without mixing it into the original block.
+            _discardPasteOnNextRead = true;
+            RecordPasteStop();
+        }
+
         private void CompletePasteStop()
         {
             _suspendedPasteRunspace = _runspace?.InstanceId;
             var paste = _suspendedPaste;
             LastPasteStopDiagnostic += paste == null ? "; recoverable=False"
-                : $"; recoverable=True; retainedLines={paste.LineCount}; retainedStatements={paste.StatementCount}";
+                : $"; recoverable=True; retainedLines={paste.LineCount}; retainedStatements={paste.StatementCount}; reviewOnly={paste.ReviewOnly}";
             if (_statusIsErrorMessage)
             {
                 _pasteStopNoticePending = false;
@@ -244,7 +264,14 @@ namespace Microsoft.PowerShell
             }
             // The unchecked override belongs to this clipboard burst, not the
             // session. A positively identified host interruption still cancels.
-            if (_singleton._uncheckedPastePendingAtSubmission &&
+            if (_singleton._blockPastePendingAtSubmission && !_singleton._pasteInputPendingAtSubmission)
+            {
+                // Host history is for the whole submission, not each statement.
+                // Preserve the original for review, never infer an execution checkpoint.
+                if (PasteExecutionClassifier.ShouldDiscard(decision))
+                    _singleton.RetainBlockForReview(snapshot.Command, snapshot.RunspaceId);
+            }
+            else if (_singleton._uncheckedPastePendingAtSubmission &&
                 decision != PasteExecutionClassifier.Decision.StopInterrupted)
             {
                 LastPasteDecision = "ContinueUnchecked";
@@ -259,6 +286,7 @@ namespace Microsoft.PowerShell
             // We've classified this particular submission. Do not let the old
             // one-bit fallback override an explicitly permitted continuation.
             _singleton._pasteInputPendingAtSubmission = false;
+            _singleton._blockPastePendingAtSubmission = false;
         }
 
         private void DrainCancelledPaste(bool retain = false)
@@ -314,7 +342,9 @@ namespace Microsoft.PowerShell
             if (_discardPasteOnNextRead)
             {
                 _discardPasteOnNextRead = false;
-                bool retain = _pasteStopNoticePending && LastPasteDecision != "StopInterrupted";
+                bool blockReview = _blockPasteRecoveryPending;
+                _blockPasteRecoveryPending = false;
+                bool retain = _pasteStopNoticePending && !blockReview && LastPasteDecision != "StopInterrupted";
                 DrainCancelledPaste(retain);
                 if (_closingWaitHandle.WaitOne(0) || _cancelReadCancellationToken.IsCancellationRequested)
                 {
@@ -324,7 +354,7 @@ namespace Microsoft.PowerShell
                 }
                 if (_pasteStopNoticePending)
                 {
-                    if (!retain) ForgetSuspendedPaste();
+                    if (!retain && !blockReview) ForgetSuspendedPaste();
                     // Wake the foreground editor now, rather than blocking
                     // for another physical key before showing the counts.
                     _queuedKeys.Enqueue(PSKeyInfo.PasteDrainComplete());
@@ -683,6 +713,14 @@ namespace Microsoft.PowerShell
                     RecordPasteStop();
                 }
             }
+            if (_singleton._blockPastePendingAtSubmission && !_singleton._pasteInputPendingAtSubmission &&
+                lastRunStatus == false && _singleton._runspace?.InstanceId == runspace?.InstanceId)
+            {
+                LastPasteDecision = "StopBlockNoEvidence";
+                LastPasteDiagnostic = "status=False; original block retained for review only";
+                _singleton.RetainBlockForReview(_singleton._acceptedCommandLine, runspace?.InstanceId);
+            }
+            _singleton._blockPastePendingAtSubmission = false;
             _singleton._pasteInputPendingAtSubmission = false;
             _singleton._uncheckedPastePendingAtSubmission = false;
             _singleton._pasteSubmissionSnapshot = null;
@@ -1094,6 +1132,7 @@ namespace Microsoft.PowerShell
             }
 
             _buffer.Clear();
+            _blockPasteInBuffer = false;
             _edits = new List<EditItem>();
             _undoEditIndex = 0;
             _editGroupStart = -1;

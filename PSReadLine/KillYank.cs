@@ -683,6 +683,8 @@ namespace Microsoft.PowerShell
                 {
                     Insert(textToPaste);
                 }
+                if (textToPaste.IndexOf('\n') >= 0)
+                    _singleton._blockPasteInBuffer = true;
             }
         }
 
@@ -732,7 +734,6 @@ namespace Microsoft.PowerShell
             if (_visualSelectionCommandCount > 0)
             {
                 GetRegion(out var start, out var length);
-                _visualSelectionCommandCount = 0;
                 Replace(start, length, key.PasteText);
             }
             else if (key.PasteText.Length != 0)
@@ -777,7 +778,7 @@ namespace Microsoft.PowerShell
             var paste = _suspendedPaste;
             if (paste == null || _suspendedPasteRunspace != _runspace?.InstanceId ||
                 _buffer.Length != 0 || _queuedKeys.Count != 0 || _console.KeyAvailable ||
-                (resume && !paste.StatementCount.HasValue))
+                (resume && !paste.CanResume))
             {
                 Ding();
                 return;
@@ -787,7 +788,11 @@ namespace Microsoft.PowerShell
             if (resume)
                 QueuePasteLines(paste.Text, bypassErrors: false);
             else
+            {
                 Insert(paste.Text);
+                if (paste.ReviewOnly)
+                    _blockPasteInBuffer = true;
+            }
             ForgetSuspendedPaste();
         }
 

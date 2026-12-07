@@ -13,6 +13,10 @@ namespace Microsoft.PowerShell
     {
         internal string Text { get; }
         internal int LineCount { get; }
+        // A block may already have performed side effects. Never replay it
+        // as though it were known unexecuted queued input.
+        internal bool ReviewOnly { get; }
+        internal bool CanResume => !ReviewOnly && StatementCount.HasValue;
         private bool _counted;
         private int? _statementCount;
         // The reader thread captures text only. Parse on the foreground
@@ -30,9 +34,10 @@ namespace Microsoft.PowerShell
             }
         }
 
-        internal SuspendedPaste(string text)
+        internal SuspendedPaste(string text, bool reviewOnly = false)
         {
             Text = text;
+            ReviewOnly = reviewOnly;
             int lines = 0;
             foreach (char c in text)
                 if (c == '\n') lines++;

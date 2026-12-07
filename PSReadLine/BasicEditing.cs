@@ -90,6 +90,9 @@ namespace Microsoft.PowerShell
             _singleton.ForgetSuspendedPaste();
             _singleton._pasteStopNoticePending = false;
             _singleton.DismissPasteStopNotice(render: false);
+            _singleton._blockPasteInBuffer = false;
+            _singleton._blockPastePendingAtSubmission = false;
+            _singleton._blockPasteRecoveryPending = false;
             _singleton._pasteInputPendingAtSubmission = false;
             _singleton._uncheckedPastePendingAtSubmission = false;
             _singleton._pasteSubmissionSnapshot = null;
@@ -438,6 +441,7 @@ namespace Microsoft.PowerShell
             _uncheckedPastePendingAtSubmission = _processingUncheckedPasteLine &&
                 _queuedKeys.Any(k => k.PasteText != null && k.PasteBypassErrors);
             _pasteInputPendingAtSubmission = _queuedKeys.Count > 0 || _console.KeyAvailable;
+            _blockPastePendingAtSubmission = _blockPasteInBuffer && LineIsMultiLine();
             _console.Write("\n");
             _inputAccepted = true;
             return true;

@@ -40,6 +40,17 @@ namespace Test
         }
 
         [Fact]
+        public void BlockRecoveryNeverPermitsBlindResume()
+        {
+            var block = new SuspendedPaste("echo first\nthrow 'test'\necho last", reviewOnly: true);
+            Assert.Equal(3, block.StatementCount);
+            Assert.True(block.ReviewOnly);
+            Assert.False(block.CanResume);
+            Assert.True(new SuspendedPaste("echo last").CanResume);
+            Assert.False(new SuspendedPaste("if ($true) {").CanResume);
+        }
+
+        [Fact]
         public void IncompleteInputHasNoStatementCount()
         {
             var paste = new SuspendedPaste("if ($true) {\n");

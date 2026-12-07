@@ -404,6 +404,28 @@ namespace Test
         }
 
         [SkippableFact]
+        public void FailedBlockPasteCanBeReviewedButNotResumed()
+        {
+            TestSetup(KeyMode.Cmd);
+            const string text = "echo first\nthrow 'test'\necho last";
+            SetClipboardText(text);
+            var blockChord = ConsoleKeyChordConverter.Convert("Ctrl+Shift+v")[0];
+            var reviewChord = ConsoleKeyChordConverter.Convert("Ctrl+Alt+v")[0];
+            var resumeChord = ConsoleKeyChordConverter.Convert("Ctrl+Alt+r")[0];
+            Test(text, Keys(blockChord));
+            Assert.True(PSConsoleReadLine.HasPendingPasteSubmission);
+            Test(text, Keys(
+                CheckThat(() => Assert.Contains("reviewOnly=True", PSConsoleReadLine.LastPasteStopDiagnostic)),
+                resumeChord,
+                CheckThat(() => AssertLineIs("")),
+                reviewChord,
+                CheckThat(() => AssertLineIs(text))),
+                resetCursor: true, prompt: null, mustDing: false, lastRunStatus: false);
+            // Clear pending mock submission and any retained original.
+            Test("", Keys(_.Ctrl_c, InputAcceptedNow));
+        }
+
+        [SkippableFact]
         public void AcceptedNoOperationIsAvailableToPrompt()
         {
             TestSetup(KeyMode.Cmd);
