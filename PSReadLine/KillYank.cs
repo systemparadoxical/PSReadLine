@@ -716,9 +716,11 @@ namespace Microsoft.PowerShell
             // Enter; unlike simulated keys, literal tabs and other characters
             // are inserted as text rather than invoking key bindings.
             text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+            // Plan before mutating the live queue.
+            var plan = SuspendedPaste.PlanLines(text, bypassErrors, useAst: _buffer.Length == 0).ToArray();
             var existing = _queuedKeys.ToArray();
             _queuedKeys.Clear();
-            foreach (var line in SuspendedPaste.PlanLines(text, bypassErrors, useAst: _buffer.Length == 0))
+            foreach (var line in plan)
                 _queuedKeys.Enqueue(line);
             foreach (var queued in existing) _queuedKeys.Enqueue(queued);
         }
@@ -740,7 +742,17 @@ namespace Microsoft.PowerShell
             // Match the normal Enter path; the post-execution classifier
             // decides whether checked sequential input can continue.
             if (key.PasteSubmit)
-                AcceptLineImpl(validate: false);
+            {
+                _processingUncheckedPasteLine = key.PasteBypassErrors;
+                try
+                {
+                    AcceptLineImpl(validate: false);
+                }
+                finally
+                {
+                    _processingUncheckedPasteLine = false;
+                }
+            }
         }
 
         /// <summary>

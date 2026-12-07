@@ -13,7 +13,22 @@ namespace Microsoft.PowerShell
     {
         internal string Text { get; }
         internal int LineCount { get; }
-        internal int? StatementCount { get; }
+        private bool _counted;
+        private int? _statementCount;
+        // The reader thread captures text only. Parse on the foreground
+        // editor thread when displaying or reviewing a suspended paste.
+        internal int? StatementCount
+        {
+            get
+            {
+                if (!_counted)
+                {
+                    _statementCount = GetTopLevelStatements(Text)?.Count;
+                    _counted = true;
+                }
+                return _statementCount;
+            }
+        }
 
         internal SuspendedPaste(string text)
         {
@@ -23,10 +38,6 @@ namespace Microsoft.PowerShell
                 if (c == '\n') lines++;
             LineCount = lines + (text.Length != 0 && text[text.Length - 1] != '\n' ? 1 : 0);
 
-            // Count only top-level statements, never nested executions.
-            // Empty submissions and comments do not count as commands.
-            var statements = GetTopLevelStatements(text);
-            StatementCount = statements?.Count;
         }
 
         private static IReadOnlyList<StatementAst> GetTopLevelStatements(string text)

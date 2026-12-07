@@ -86,6 +86,7 @@ namespace Microsoft.PowerShell
             {
                 _singleton._discardPasteOnNextRead = true;
             }
+            LastAcceptedInputWasNoOperation = false;
             _singleton.ForgetSuspendedPaste();
             _singleton._pasteStopNoticePending = false;
             _singleton.DismissPasteStopNotice(render: false);
@@ -432,7 +433,10 @@ namespace Microsoft.PowerShell
             // Clear the prediction view if there is one.
             _prediction.ActiveView.Clear(cursorAtEol: true);
 
-            _uncheckedPastePendingAtSubmission = _queuedKeys.Any(k => k.PasteText != null && k.PasteBypassErrors);
+            LastAcceptedInputWasNoOperation = _parseErrors != null && _parseErrors.Length == 0 &&
+                _tokens != null && PasteExecutionClassifier.IsNoOperation(_tokens);
+            _uncheckedPastePendingAtSubmission = _processingUncheckedPasteLine &&
+                _queuedKeys.Any(k => k.PasteText != null && k.PasteBypassErrors);
             _pasteInputPendingAtSubmission = _queuedKeys.Count > 0 || _console.KeyAvailable;
             _console.Write("\n");
             _inputAccepted = true;

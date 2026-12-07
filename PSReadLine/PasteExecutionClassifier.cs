@@ -256,7 +256,7 @@ namespace Microsoft.PowerShell
         // A comment-only submission can inherit $? from the preceding command
         // in ConsoleHost. It is not evidence of a second failure. Only ordinary
         // comments and whitespace qualify; leave #requires to the engine.
-        private static bool IsNoOperation(Token[] tokens)
+        internal static bool IsNoOperation(Token[] tokens)
         {
             foreach (var token in tokens)
             {

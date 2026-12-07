@@ -96,6 +96,7 @@ namespace Microsoft.PowerShell
         // burst rather than allowing subsequent Enter keys to execute it.
         private bool _pasteInputPendingAtSubmission;
         private bool _uncheckedPastePendingAtSubmission;
+        private bool _processingUncheckedPasteLine;
         private volatile bool _discardPasteOnNextRead;
         private bool _prioritizedPasteCancel;
         private const int PasteCancellationQuietMilliseconds = 150;
@@ -118,6 +119,10 @@ namespace Microsoft.PowerShell
         private PasteSubmissionSnapshot _pasteSubmissionSnapshot;
 
         public static bool HasPendingPasteSubmission => _singleton._pasteInputPendingAtSubmission;
+
+        // Presentation hint for prompt functions. Do not change the host's $?
+        // or pretend an ignored (unsubmitted) Enter executed successfully.
+        public static bool LastAcceptedInputWasNoOperation { get; private set; }
 
         // Local diagnostic only; never include command text, error messages or clipboard contents.
         public static string LastPasteDecision { get; private set; } = "None";
@@ -150,6 +155,9 @@ namespace Microsoft.PowerShell
         private void CompletePasteStop()
         {
             _suspendedPasteRunspace = _runspace?.InstanceId;
+            var paste = _suspendedPaste;
+            LastPasteStopDiagnostic += paste == null ? "; recoverable=False"
+                : $"; recoverable=True; retainedLines={paste.LineCount}; retainedStatements={paste.StatementCount}";
             if (_statusIsErrorMessage)
             {
                 _pasteStopNoticePending = false;
@@ -703,6 +711,7 @@ namespace Microsoft.PowerShell
                 {
                     // Console is either exiting or the cancellation of ReadLine has been requested
                     // by a custom PSHost implementation.
+                    LastAcceptedInputWasNoOperation = false;
                     return "";
                 }
                 catch (ExitException)

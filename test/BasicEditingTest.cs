@@ -404,6 +404,24 @@ namespace Test
         }
 
         [SkippableFact]
+        public void AcceptedNoOperationIsAvailableToPrompt()
+        {
+            TestSetup(KeyMode.Cmd);
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption { IgnoreEmptyCommands = false });
+            Test("throw 'test'", Keys("throw 'test'"));
+            Assert.False(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("", Keys(_.Enter));
+            Assert.True(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("# comment", Keys("# comment"));
+            Assert.True(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("echo ok", Keys("echo ok"));
+            Assert.False(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("# comment", Keys("# comment"));
+            Test("", Keys(_.Ctrl_c, InputAcceptedNow));
+            Assert.False(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+        }
+
+        [SkippableFact]
         public void IgnoreEmptyCommands()
         {
             TestSetup(KeyMode.Cmd);
