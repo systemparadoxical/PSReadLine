@@ -113,6 +113,35 @@ namespace Test
         }
 
         [SkippableFact]
+        public void SelectedNewlineAtRightMargin()
+        {
+            Skip.If(ScreenReaderModeEnabled, "Selection colors are not rendered in screen reader mode.");
+            TestSetup(KeyMode.Cmd);
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption { ContinuationPrompt = "  " });
+            var promptColor = Tuple.Create(_console.ForegroundColor, _console.BackgroundColor);
+            string nearlyFull = new string('x', _console.BufferWidth - 1);
+            string full = nearlyFull + "x";
+
+            // The newline can fill the remaining cell without adding a row.
+            Test("", Keys(nearlyFull, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(2, Selected(nearlyFull + " "), NextLine, promptColor, "  ");
+                    AssertCursorLeftTopIs(2, 1);
+                }), _.Delete));
+
+            // With no room left, use a continuation indent cell, not a
+            // further wrap or a modification of the underlying command.
+            Test("", Keys(full, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(2, Selected(full), NextLine, Selected(" "), promptColor, " ");
+                    AssertCursorLeftTopIs(2, 1);
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal(full + "\n", input);
+                    Assert.Equal(input.Length, cursor);
+                }), _.Delete));
+        }
+
+        [SkippableFact]
         public void ClearScreen()
         {
             TestSetup(KeyMode.Emacs);
