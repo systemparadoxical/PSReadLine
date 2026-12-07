@@ -698,6 +698,18 @@ namespace Microsoft.PowerShell
             _singleton.QueuePasteLines(text, bypassErrors: true);
         }
 
+        /// <summary>
+        /// Paste clipboard text as checked sequential commands, with AST
+        /// lookahead for complete top-level statements. Bind this instead of
+        /// terminal-injected paste when the terminal can forward the chord.
+        /// </summary>
+        public static void PasteSequential(ConsoleKeyInfo? key = null, object arg = null)
+        {
+            string text = Clipboard.GetText();
+            if (!string.IsNullOrEmpty(text))
+                _singleton.QueuePasteLines(text, bypassErrors: false);
+        }
+
         private void QueuePasteLines(string text, bool bypassErrors)
         {
             // The editor is still LF-based. Treat each clipboard newline as one
@@ -706,15 +718,8 @@ namespace Microsoft.PowerShell
             text = text.Replace("\r\n", "\n").Replace('\r', '\n');
             var existing = _queuedKeys.ToArray();
             _queuedKeys.Clear();
-            int start = 0;
-            for (int i = 0; i < text.Length; i++)
-            {
-                if (text[i] != '\n') continue;
-                _queuedKeys.Enqueue(PSKeyInfo.PasteLine(text.Substring(start, i - start), submit: true, bypassErrors: bypassErrors));
-                start = i + 1;
-            }
-            if (start < text.Length)
-                _queuedKeys.Enqueue(PSKeyInfo.PasteLine(text.Substring(start), submit: false, bypassErrors: bypassErrors));
+            foreach (var line in SuspendedPaste.PlanLines(text, bypassErrors, useAst: _buffer.Length == 0))
+                _queuedKeys.Enqueue(line);
             foreach (var queued in existing) _queuedKeys.Enqueue(queued);
         }
 
@@ -759,7 +764,8 @@ namespace Microsoft.PowerShell
         {
             var paste = _suspendedPaste;
             if (paste == null || _suspendedPasteRunspace != _runspace?.InstanceId ||
-                _buffer.Length != 0 || _queuedKeys.Count != 0 || _console.KeyAvailable)
+                _buffer.Length != 0 || _queuedKeys.Count != 0 || _console.KeyAvailable ||
+                (resume && !paste.StatementCount.HasValue))
             {
                 Ding();
                 return;

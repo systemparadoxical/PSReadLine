@@ -503,7 +503,8 @@ namespace Test
         }
 
         [ExcludeFromCodeCoverage]
-        private void Test(string expectedResult, object[] items, bool resetCursor, string prompt, bool mustDing)
+        private void Test(string expectedResult, object[] items, bool resetCursor, string prompt, bool mustDing,
+            bool lastRunStatus = true)
         {
             if (resetCursor)
             {
@@ -516,7 +517,7 @@ namespace Test
             var result = PSConsoleReadLine.ReadLine(
                 runspace: null,
                 engineIntrinsics: null,
-                lastRunStatus: true);
+                lastRunStatus: lastRunStatus);
 
             if (_console.validationFailure != null)
             {

@@ -137,7 +137,8 @@ namespace Microsoft.PowerShell
             if (paste == null) return PasteStopNotice;
             var statements = paste.StatementCount;
             string count = statements.HasValue ? $", {statements.Value} statements" : ", statements unknown";
-            return $"Paste stopped: {paste.LineCount} lines{count} retained. Ctrl+Alt+V: edit; Ctrl+Alt+R: resume.";
+            return $"Paste stopped: {paste.LineCount} lines{count} retained. Ctrl+Alt+V: edit." +
+                (statements.HasValue ? " Ctrl+Alt+R: resume." : " Review required.");
         }
 
         private void ForgetSuspendedPaste()

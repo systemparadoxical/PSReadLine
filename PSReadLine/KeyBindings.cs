@@ -449,6 +449,7 @@ namespace Microsoft.PowerShell
             case nameof(KillWord):
             case nameof(Paste):
             case nameof(PasteUnchecked):
+            case nameof(PasteSequential):
             case nameof(RecoverStoppedPaste):
             case nameof(ResumeStoppedPaste):
             case nameof(PasteAfter):

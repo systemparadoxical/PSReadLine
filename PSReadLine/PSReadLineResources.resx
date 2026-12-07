@@ -225,6 +225,9 @@
   <data name="ResumeStoppedPasteDescription" xml:space="preserve">
     <value>Resume the suspended paste as checked sequential commands</value>
   </data>
+  <data name="PasteSequentialDescription" xml:space="preserve">
+    <value>Paste checked sequential commands with syntax-aware clipboard lookahead</value>
+  </data>
   <data name="PasteUncheckedDescription" xml:space="preserve">
     <value>Paste clipboard lines sequentially without automatic stop-on-error; Ctrl+C cancels the remaining input</value>
   </data>

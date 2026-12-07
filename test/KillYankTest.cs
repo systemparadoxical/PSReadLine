@@ -355,6 +355,16 @@ namespace Test
         }
 
         [SkippableFact]
+        public void ManagedPasteKeepsCompoundStatementsTogether()
+        {
+            TestSetup(KeyMode.Cmd, new KeyHandler("Ctrl+v", PSConsoleReadLine.PasteSequential));
+            const string conditional = "if ($false) {\n    'one'\n}\nelseif ($true) {\n    'two'\n}\nelse {\n    'three'\n}";
+            SetClipboardText(conditional + "\necho next");
+            Test(conditional, Keys(_.Ctrl_v, InputAcceptedNow));
+            Test("echo next", Keys(_.Enter));
+        }
+
+        [SkippableFact]
         public void Cut()
         {
             TestSetup(KeyMode.Cmd);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 using System;
+using System.Collections.Generic;
 using System.Management.Automation.Language;
 using System.Text;
 
@@ -22,13 +23,57 @@ namespace Microsoft.PowerShell
                 if (c == '\n') lines++;
             LineCount = lines + (text.Length != 0 && text[text.Length - 1] != '\n' ? 1 : 0);
 
+            // Count only top-level statements, never nested executions.
+            // Empty submissions and comments do not count as commands.
+            var statements = GetTopLevelStatements(text);
+            StatementCount = statements?.Count;
+        }
+
+        private static IReadOnlyList<StatementAst> GetTopLevelStatements(string text)
+        {
             var ast = Parser.ParseInput(text, out _, out var errors);
-            // Top-level statements are not the same as pipelines or executed
-            // commands in nested blocks. Do not invent a count on invalid input.
-            if (errors.Length == 0 && ast.ParamBlock == null && ast.BeginBlock == null &&
-                ast.ProcessBlock == null && ast.DynamicParamBlock == null && ast.EndBlock != null &&
-                ast.EndBlock.Unnamed)
-                StatementCount = ast.EndBlock.Statements.Count;
+            // A named block, script-wide requirement, param block or trap can
+            // change the semantics of the entire script. Do not split based
+            // on statement extents for those cases.
+            if (errors.Length != 0 || ast.ParamBlock != null || ast.BeginBlock != null ||
+                ast.ProcessBlock != null || ast.DynamicParamBlock != null || ast.CleanBlock != null ||
+                ast.ScriptRequirements != null || ast.UsingStatements.Count != 0 ||
+                ast.EndBlock == null || !ast.EndBlock.Unnamed || ast.EndBlock.Traps?.Count > 0)
+                return null;
+            return ast.EndBlock.Statements;
+        }
+
+        // Only when we own the complete clipboard (or captured remainder)
+        // and start with an empty buffer can AST extents supply reliable
+        // lookahead. A newline strictly inside a top-level statement belongs
+        // to that statement, even if the prefix alone happens to parse.
+        // No source rewriting, and no new final submission is invented.
+        internal static IEnumerable<PSKeyInfo> PlanLines(string text, bool bypassErrors, bool useAst)
+        {
+            var statements = useAst && text.Length <= Capture.MaxChars
+                ? GetTopLevelStatements(text) : null;
+            int start = 0;
+            int statement = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] != '\n') continue;
+                if (statements != null)
+                {
+                    while (statement < statements.Count &&
+                        statements[statement].Extent.EndOffset <= i)
+                        statement++;
+                    if (statement < statements.Count &&
+                        statements[statement].Extent.StartOffset < i &&
+                        i < statements[statement].Extent.EndOffset)
+                        continue;
+                }
+                yield return PSKeyInfo.PasteLine(text.Substring(start, i - start), submit: true,
+                    bypassErrors: bypassErrors);
+                start = i + 1;
+            }
+            if (start < text.Length)
+                yield return PSKeyInfo.PasteLine(text.Substring(start), submit: false,
+                    bypassErrors: bypassErrors);
         }
 
         internal sealed class Capture
