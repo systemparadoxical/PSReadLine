@@ -8,6 +8,27 @@ namespace Test
 {
     public partial class ReadLine
     {
+        [Fact]
+        public void CustomizedDefaults()
+        {
+            var options = new PSConsoleReadLineOptions("ConsoleHost", usingLegacyConsole: false);
+            Assert.Equal(EditMode.Windows, options.EditMode);
+            Assert.Equal(BellStyle.None, options.BellStyle);
+            Assert.Equal("  ", options.ContinuationPrompt);
+            Assert.Equal(1, options.ExtraPromptLineCount);
+            Assert.True(options.HistoryNoDuplicates);
+            Assert.Equal(HistorySaveStyle.SaveIncrementally, options.HistorySaveStyle);
+            Assert.Equal(10240, options.MaximumHistoryCount);
+            Assert.Equal(200, options.CompletionQueryItems);
+            Assert.True(options.IgnoreEmptyCommands);
+            Assert.Equal(PredictionSource.History, options.PredictionSource);
+            Assert.Equal(PredictionViewStyle.ListView, options.PredictionViewStyle);
+
+            var legacy = new PSConsoleReadLineOptions("ConsoleHost", usingLegacyConsole: true);
+            Assert.Equal(PredictionSource.None, legacy.PredictionSource);
+            Assert.Equal(PredictionViewStyle.InlineView, legacy.PredictionViewStyle);
+        }
+
         [SkippableFact]
         public void ContinuationPrompt()
         {
@@ -22,7 +43,7 @@ namespace Test
                         TokenClassification.None, '{',
                         NextLine,
                         Tuple.Create(_console.ForegroundColor, _console.BackgroundColor),
-                        PSConsoleReadLineOptions.DefaultContinuationPrompt,
+                        PSConsoleReadLine.GetOptions().ContinuationPrompt,
                         TokenClassification.None, '}')),
                 _.Ctrl_c,
                 InputAcceptedNow

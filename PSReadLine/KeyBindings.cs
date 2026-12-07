@@ -185,12 +185,12 @@ namespace Microsoft.PowerShell
                 { Keys.Escape,                 MakeKeyHandler(RevertLine,                "RevertLine") },
                 { Keys.LeftArrow,              MakeKeyHandler(BackwardChar,              "BackwardChar") },
                 { Keys.RightArrow,             MakeKeyHandler(ForwardChar,               "ForwardChar") },
-                { Keys.CtrlLeftArrow,          MakeKeyHandler(BackwardWord,              "BackwardWord") },
-                { Keys.CtrlRightArrow,         MakeKeyHandler(NextWord,                  "NextWord") },
+                { Keys.CtrlLeftArrow,          MakeKeyHandler(BackwardSegment,           "BackwardSegment", "Move to the previous segment boundary") },
+                { Keys.CtrlRightArrow,         MakeKeyHandler(NextSegment,               "NextSegment", "Move to the next segment boundary") },
                 { Keys.ShiftLeftArrow,         MakeKeyHandler(SelectBackwardChar,        "SelectBackwardChar") },
                 { Keys.ShiftRightArrow,        MakeKeyHandler(SelectForwardChar,         "SelectForwardChar") },
-                { Keys.CtrlShiftLeftArrow,     MakeKeyHandler(SelectBackwardWord,        "SelectBackwardWord") },
-                { Keys.CtrlShiftRightArrow,    MakeKeyHandler(SelectNextWord,            "SelectNextWord") },
+                { Keys.CtrlShiftLeftArrow,     MakeKeyHandler(SelectBackwardSegment,     "SelectBackwardSegment", "Select to the previous segment boundary") },
+                { Keys.CtrlShiftRightArrow,    MakeKeyHandler(SelectNextSegment,         "SelectNextSegment", "Select to the next segment boundary") },
                 { Keys.UpArrow,                MakeKeyHandler(PreviousHistory,           "PreviousHistory") },
                 { Keys.DownArrow,              MakeKeyHandler(NextHistory,               "NextHistory") },
                 { Keys.Home,                   MakeKeyHandler(BeginningOfLine,           "BeginningOfLine") },
@@ -207,7 +207,11 @@ namespace Microsoft.PowerShell
                 { Keys.CtrlL,                  MakeKeyHandler(ClearScreen,               "ClearScreen") },
                 { Keys.CtrlR,                  MakeKeyHandler(ReverseSearchHistory,      "ReverseSearchHistory") },
                 { Keys.CtrlS,                  MakeKeyHandler(ForwardSearchHistory,      "ForwardSearchHistory") },
-                { Keys.CtrlV,                  MakeKeyHandler(Paste,                     "Paste") },
+                { Keys.CtrlV,                  MakeKeyHandler(PasteSequential, "PasteSequential") },
+                { Keys.CtrlShiftV,             MakeKeyHandler(Paste,                     "Paste") },
+                { Keys.CtrlAltShiftV,             MakeKeyHandler(PasteUnchecked, "PasteUnchecked") },
+                { Keys.CtrlAltV,               MakeKeyHandler(RecoverStoppedPaste, "RecoverStoppedPaste") },
+                { Keys.CtrlAltR,               MakeKeyHandler(ResumeStoppedPaste, "ResumeStoppedPaste") },
                 { Keys.ShiftInsert,            MakeKeyHandler(Paste,                     "Paste") },
                 { Keys.CtrlX,                  MakeKeyHandler(Cut,                       "Cut") },
                 { Keys.CtrlY,                  MakeKeyHandler(Redo,                      "Redo") },
@@ -302,6 +306,10 @@ namespace Microsoft.PowerShell
                 { Keys.CtrlR,                  MakeKeyHandler(ReverseSearchHistory,      "ReverseSearchHistory") },
                 { Keys.CtrlS,                  MakeKeyHandler(ForwardSearchHistory,      "ForwardSearchHistory") },
                 { Keys.CtrlT,                  MakeKeyHandler(SwapCharacters,            "SwapCharacters") },
+                { Keys.CtrlShiftV,             MakeKeyHandler(Paste,                     "Paste") },
+                { Keys.CtrlAltShiftV,             MakeKeyHandler(PasteUnchecked, "PasteUnchecked") },
+                { Keys.CtrlAltV,               MakeKeyHandler(RecoverStoppedPaste, "RecoverStoppedPaste") },
+                { Keys.CtrlAltR,               MakeKeyHandler(ResumeStoppedPaste, "ResumeStoppedPaste") },
                 { Keys.CtrlU,                  MakeKeyHandler(BackwardKillInput,         "BackwardKillInput") },
                 { Keys.CtrlX,                  MakeKeyHandler(Chord,                     "ChordFirstKey") },
                 { Keys.CtrlW,                  MakeKeyHandler(UnixWordRubout,            "UnixWordRubout") },
@@ -440,6 +448,10 @@ namespace Microsoft.PowerShell
             case nameof(KillRegion):
             case nameof(KillWord):
             case nameof(Paste):
+            case nameof(PasteUnchecked):
+            case nameof(PasteSequential):
+            case nameof(RecoverStoppedPaste):
+            case nameof(ResumeStoppedPaste):
             case nameof(PasteAfter):
             case nameof(PasteBefore):
             case nameof(PrependAndAccept):
@@ -527,6 +539,8 @@ namespace Microsoft.PowerShell
             case nameof(MoveToLastLine):
             case nameof(NextLine):
             case nameof(NextWord):
+            case nameof(BackwardSegment):
+            case nameof(NextSegment):
             case nameof(NextWordEnd):
             case nameof(PreviousLine):
             case nameof(ShellBackwardWord):
@@ -544,6 +558,7 @@ namespace Microsoft.PowerShell
 
             case nameof(BeginningOfHistory):
             case nameof(ClearHistory):
+            case nameof(DeleteHistorySuggestion):
             case nameof(EndOfHistory):
             case nameof(ForwardSearchHistory):
             case nameof(HistorySearchBackward):
@@ -617,6 +632,8 @@ namespace Microsoft.PowerShell
             case nameof(SelectForwardWord):
             case nameof(SelectLine):
             case nameof(SelectNextWord):
+            case nameof(SelectBackwardSegment):
+            case nameof(SelectNextSegment):
             case nameof(SelectShellBackwardWord):
             case nameof(SelectShellForwardWord):
             case nameof(SelectShellNextWord):

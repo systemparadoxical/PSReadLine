@@ -325,6 +325,71 @@ namespace Test
         }
 
         [SkippableFact]
+        public void ReplaceSelectedTextBeforeRendering()
+        {
+            TestSetup(KeyMode.Cmd);
+            Test("echo ", Keys("echo abc", _.Shift_LeftArrow, _.Shift_LeftArrow,
+                _.Shift_LeftArrow, _.Backspace));
+            Test("echo ", Keys("echo abc", _.Shift_LeftArrow, _.Shift_LeftArrow,
+                _.Shift_LeftArrow, _.Delete));
+            Test("echo x", Keys("echo abc", _.Shift_LeftArrow, _.Shift_LeftArrow,
+                _.Shift_LeftArrow, 'x'));
+            const string before = "Invoke-Command -Session $session {\n    Get-FileShare | Where-Object Name -Match '^[A-Za-z]$'\n}";
+            const string selected = "Get-FileShare | Where-Object Name -Match '^[A-Za-z]$'";
+            const string after = "Invoke-Command -Session $session {\n    Get-SmbShare\n}";
+            SetClipboardText("Get-SmbShare");
+            Test(after, Keys(before, _.LeftArrow, _.LeftArrow,
+                Enumerable.Repeat(_.Shift_LeftArrow, selected.Length),
+                ConsoleKeyChordConverter.Convert("Ctrl+Shift+v")[0],
+                CheckThat(() => {
+                    AssertLineIs(after);
+                    PSConsoleReadLine.GetSelectionState(out int start, out int length);
+                    Assert.Equal(-1, start);
+                    Assert.Equal(-1, length);
+                })));
+        }
+
+        [SkippableFact]
+        public void PasteUnchecked()
+        {
+            TestSetup(KeyMode.Cmd);
+            var chord = ConsoleKeyChordConverter.Convert("Ctrl+Shift+Alt+v")[0];
+
+            // A trailing newline submits a command; a final unterminated
+            // clipboard line stays editable until the user presses Enter.
+            SetClipboardText("echo first\r\necho second\necho third");
+            Test("echo first", Keys(chord, InputAcceptedNow));
+            Test("echo second", Keys(InputAcceptedNow));
+            Test("echo third", Keys(_.Enter));
+
+            // Incomplete syntax accumulates in the buffer rather than
+            // submitting separately. Tabs are data, not completion keys.
+            SetClipboardText("Write-Output (\r\n'a\tb'\r\n)");
+            Test("Write-Output (\n'a\tb'\n)", Keys(chord));
+        }
+
+        [SkippableFact]
+        public void PasteUncheckedIgnoresEmptyCommandsWhenEnabled()
+        {
+            TestSetup(KeyMode.Cmd);
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {IgnoreEmptyCommands = true});
+            var chord = ConsoleKeyChordConverter.Convert("Ctrl+Shift+Alt+v")[0];
+            SetClipboardText("\n \n\necho first\r\n\r\n\t\necho second");
+            Test("echo first", Keys(chord, InputAcceptedNow));
+            Test("echo second", Keys(_.Enter));
+        }
+
+        [SkippableFact]
+        public void ManagedPasteKeepsCompoundStatementsTogether()
+        {
+            TestSetup(KeyMode.Cmd);
+            const string conditional = "if ($false) {\n    'one'\n}\nelseif ($true) {\n    'two'\n}\nelse {\n    'three'\n}";
+            SetClipboardText(conditional + "\necho next");
+            Test(conditional, Keys(_.Ctrl_v, InputAcceptedNow));
+            Test("echo next", Keys(_.Enter));
+        }
+
+        [SkippableFact]
         public void Cut()
         {
             TestSetup(KeyMode.Cmd);
@@ -515,6 +580,73 @@ namespace Test
                 CheckThat(() => AssertScreenIs(1,
                     TokenClassification.Command, Selected("echo foo"))),
                 CheckThat(() => AssertCursorLeftIs(8)),
+                _.Delete));
+        }
+
+        [SkippableFact]
+        public void SelectNewlines()
+        {
+            Skip.If(ScreenReaderModeEnabled, "Screen reader mode does not render selection colors.");
+            TestSetup(KeyMode.Cmd);
+            string prompt = PSConsoleReadLine.GetOptions().ContinuationPrompt;
+            var promptColor = Tuple.Create(_console.ForegroundColor, _console.BackgroundColor);
+
+            // All-newline selections have a visible cell on every selected line.
+            Test("", Keys(
+                _.Shift_Enter, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(3, Selected(" "), NextLine,
+                        promptColor, prompt, Selected(" "), NextLine, promptColor, prompt);
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal("\n\n", input);
+                    Assert.Equal(2, cursor);
+                }),
+                _.Delete));
+
+            // Select only a newline, then deselect it: no literal space is added.
+            Test("echo x\necho y", Keys(
+                "echo x\necho y", _.Home, _.Shift_LeftArrow,
+                CheckThat(() => {
+                    AssertScreenIs(2, TokenClassification.Command, "echo",
+                        TokenClassification.None, " x", Selected(" "), NextLine,
+                        promptColor, prompt, TokenClassification.Command, "echo",
+                        TokenClassification.None, " y");
+                }),
+                _.RightArrow,
+                CheckThat(() => AssertScreenIs(2,
+                    TokenClassification.Command, "echo", TokenClassification.None, " x",
+                    NextLine, promptColor, prompt, TokenClassification.Command, "echo",
+                    TokenClassification.None, " y"))));
+
+            // Do not add a display-only cell when the line is already full.
+            string fullLine = new string('x', _console.BufferWidth);
+            Test("", Keys(fullLine, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => {
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal(fullLine + "\n", input);
+                    Assert.Equal(input.Length, cursor);
+                    AssertCursorLeftTopIs(prompt.Length, 1);
+                }), _.Delete));
+        }
+
+        [SkippableFact]
+        public void MultilineSelectionDismissesListPrediction()
+        {
+            Skip.If(ScreenReaderModeEnabled, "List view is not supported in screen reader mode.");
+            TestSetup(KeyMode.Cmd);
+            using var prediction = SetPrediction(PredictionSource.History, PredictionViewStyle.ListView);
+            SetHistory("echo first\necho second\necho third");
+            string continuation = PSConsoleReadLine.GetOptions().ContinuationPrompt;
+            var promptColor = Tuple.Create(_console.ForegroundColor, _console.BackgroundColor);
+
+            Test("", Keys("echo first\necho second", _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(4, Selected("echo first "), NextLine,
+                        promptColor, continuation, Selected("echo second"), NextLine, NextLine);
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal("echo first\necho second", input);
+                    Assert.Equal(input.Length, cursor);
+                }),
                 _.Delete));
         }
 

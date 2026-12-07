@@ -105,12 +105,12 @@ namespace Microsoft.PowerShell
         public static readonly string DefaultListPredictionTooltipColor;
         public static readonly EditMode DefaultEditMode;
 
-        public const string DefaultContinuationPrompt = ">> ";
+        public const string DefaultContinuationPrompt = "  ";
 
         /// <summary>
         /// The maximum number of commands to store in the history.
         /// </summary>
-        public const int DefaultMaximumHistoryCount = 4096;
+        public const int DefaultMaximumHistoryCount = 10240;
 
         /// <summary>
         /// The maximum number of items to store in the kill ring.
@@ -125,6 +125,11 @@ namespace Microsoft.PowerShell
         public const bool DefaultHistorySearchCursorMovesToEnd = false;
 
         /// <summary>
+        /// Consume submissions containing only whitespace without invoking the host.
+        /// </summary>
+        public const bool DefaultIgnoreEmptyCommands = true;
+
+        /// <summary>
         /// When displaying possible completions, either display
         /// tooltips or display just the completions.
         /// </summary>
@@ -137,7 +142,7 @@ namespace Microsoft.PowerShell
 
         public const int DefaultDingDuration = 50;
 
-        public const int DefaultCompletionQueryItems = 100;
+        public const int DefaultCompletionQueryItems = 200;
 
         // Default includes all characters PowerShell treats like a dash - em dash, en dash, horizontal bar
         public const string DefaultWordDelimiters = @";:,.[]{}()/\|!?^&*-=+'""" + "\u2013\u2014\u2015";
@@ -145,13 +150,13 @@ namespace Microsoft.PowerShell
         /// <summary>
         /// When ringing the bell, what should be done?
         /// </summary>
-        public const BellStyle DefaultBellStyle = BellStyle.Audible;
+        public const BellStyle DefaultBellStyle = BellStyle.None;
 
         public const bool DefaultHistorySearchCaseSensitive = false;
 
         public const HistorySaveStyle DefaultHistorySaveStyle = HistorySaveStyle.SaveIncrementally;
 
-        public const PredictionViewStyle DefaultPredictionViewStyle = PredictionViewStyle.InlineView;
+        public const PredictionViewStyle DefaultPredictionViewStyle = PredictionViewStyle.ListView;
 
         /// <summary>
         /// How long in milliseconds should we wait before concluding
@@ -169,13 +174,11 @@ namespace Microsoft.PowerShell
             const string oldInlinePredictionColor = "\x1b[38;5;238m";
 
             ColorSetters = null;
-            DefaultEditMode = EditMode.Emacs;
+            DefaultEditMode = EditMode.Windows;
             DefaultInlinePredictionColor = newInlinePredictionColor;
 
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
-                DefaultEditMode = EditMode.Windows;
-
                 // Our tests expect that the default inline-view color is set to the new color, so we configure
                 // the color based on system environment only if we are not in test runs.
                 if (AppDomain.CurrentDomain.FriendlyName is not "testhost")
@@ -205,6 +208,7 @@ namespace Microsoft.PowerShell
             HistoryNoDuplicates = DefaultHistoryNoDuplicates;
             MaximumKillRingCount = DefaultMaximumKillRingCount;
             HistorySearchCursorMovesToEnd = DefaultHistorySearchCursorMovesToEnd;
+            IgnoreEmptyCommands = DefaultIgnoreEmptyCommands;
             ShowToolTips = DefaultShowToolTips;
             DingDuration = DefaultDingDuration;
             DingTone = DefaultDingTone;
@@ -214,13 +218,9 @@ namespace Microsoft.PowerShell
             HistorySearchCaseSensitive = DefaultHistorySearchCaseSensitive;
             HistorySaveStyle = DefaultHistorySaveStyle;
             AnsiEscapeTimeout = DefaultAnsiEscapeTimeout;
-            PredictionSource = usingLegacyConsole
-                ? PredictionSource.None
-                : Environment.Version.Major < 6
-                    ? PredictionSource.History
-                    : PredictionSource.HistoryAndPlugin;
-            PredictionViewStyle = DefaultPredictionViewStyle;
-            MaximumHistoryCount = 0;
+            PredictionSource = usingLegacyConsole ? PredictionSource.None : PredictionSource.History;
+            PredictionViewStyle = usingLegacyConsole ? PredictionViewStyle.InlineView : DefaultPredictionViewStyle;
+            MaximumHistoryCount = DefaultMaximumHistoryCount;
 
             var historyFileName = hostName + "_history.txt";
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -305,7 +305,7 @@ namespace Microsoft.PowerShell
         /// ambiguous completions
         /// </summary>
         public int ExtraPromptLineCount { get; set; }
-        public const int DefaultExtraPromptLineCount = 0;
+        public const int DefaultExtraPromptLineCount = 1;
 
         /// <summary>
         /// This handler is called before adding a command line to history.
@@ -343,6 +343,7 @@ namespace Microsoft.PowerShell
         public int MaximumHistoryCount { get; set; }
         public int MaximumKillRingCount { get; set; }
         public bool HistorySearchCursorMovesToEnd { get; set; }
+        public bool IgnoreEmptyCommands { get; set; }
         public bool ShowToolTips { get; set; }
         public int DingTone { get; set; }
         public int CompletionQueryItems { get; set; }
@@ -698,6 +699,14 @@ namespace Microsoft.PowerShell
             set => _historySearchCursorMovesToEnd = value;
         }
         internal SwitchParameter? _historySearchCursorMovesToEnd;
+
+        [Parameter]
+        public SwitchParameter IgnoreEmptyCommands
+        {
+            get => _ignoreEmptyCommands.GetValueOrDefault();
+            set => _ignoreEmptyCommands = value;
+        }
+        internal SwitchParameter? _ignoreEmptyCommands;
 
         [Parameter]
         [ValidateRange(1, int.MaxValue)]

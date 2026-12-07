@@ -82,11 +82,26 @@ namespace Microsoft.PowerShell
         /// </summary>
         public static void CancelLine(ConsoleKeyInfo? key = null, object arg = null)
         {
+            if (_singleton._queuedKeys.Count > 0 || _singleton._console.KeyAvailable)
+            {
+                _singleton._discardPasteOnNextRead = true;
+            }
+            LastAcceptedInputWasNoOperation = false;
+            _singleton.ForgetSuspendedPaste();
+            _singleton._pasteStopNoticePending = false;
+            _singleton.DismissPasteStopNotice(render: false);
+            _singleton._blockPasteInBuffer = false;
+            _singleton._blockPastePendingAtSubmission = false;
+            _singleton._blockPasteRecoveryPending = false;
+            _singleton._pasteInputPendingAtSubmission = false;
+            _singleton._uncheckedPastePendingAtSubmission = false;
+            _singleton._pasteSubmissionSnapshot = null;
             _singleton.ClearStatusMessage(false);
             _singleton._current = _singleton._buffer.Length;
 
             using var _ = _singleton._prediction.DisableScoped();
             _singleton.Render(force: true);
+            _singleton._prediction.ActiveView.Clear(cursorAtEol: true);
 
             _singleton._console.Write("\x1b[91m^C\x1b[0m");
 
@@ -314,7 +329,42 @@ namespace Microsoft.PowerShell
 
         private bool AcceptLineImpl(bool validate)
         {
+            DismissPasteStopNotice(render: true);
+            if (_prediction.ActiveView is PredictionListView list && list.HasActiveSuggestion && list.DeferredSelection)
+            {
+                // Load the full command for review; another Enter executes it.
+                _visualSelectionCommandCount = 0;
+                AcceptSuggestion();
+                return false;
+            }
             using var _ = _prediction.DisableScoped();
+
+            // Consume only an entirely whitespace-only submission. Do not
+            // touch blank lines within a nonempty multiline command, comments,
+            // string literals, or explicit AddLine (Shift+Enter) operations.
+            if (_options.IgnoreEmptyCommands && string.IsNullOrWhiteSpace(_buffer.ToString()))
+            {
+                if (_buffer.Length != 0)
+                {
+                    _buffer.Clear();
+                    _current = 0;
+                    _mark = 0;
+                    _visualSelectionCommandCount = 0;
+                    _edits.Clear();
+                    _undoEditIndex = 0;
+                    _editGroupStart = -1;
+                    _emphasisStart = -1;
+                    _emphasisLength = 0;
+                    _ast = null;
+                    _tokens = null;
+                    _parseErrors = null;
+                    ClearStatusMessage(render: false);
+                    _prediction.ActiveView.Clear(cursorAtEol: true);
+                    Render(force: true);
+                }
+                // No newline, history entry, prompt invocation or host command.
+                return false;
+            }
 
             ParseInput();
             if (_parseErrors.Any(e => e.IncompleteInput))
@@ -343,20 +393,18 @@ namespace Microsoft.PowerShell
             // can report an error as it normally does.
             if (validate && !_statusIsErrorMessage)
             {
-                var insertionPoint = _current;
                 var errorMessage = Validate(_ast);
                 if (!string.IsNullOrWhiteSpace(errorMessage))
                 {
-                    // If there are more keys, assume the user pasted with a right click and
-                    // we should insert a newline even though validation failed.
-                    if (_queuedKeys.Count > 0)
+                    // A complete but invalid command is not a continuation line.
+                    // Keep it in the editor for correction and discard queued input
+                    // before another pasted Enter can force the invalid command.
+                    if (_queuedKeys.Count > 0 || _console.KeyAvailable)
                     {
-                        // Validation may have moved the cursor.  Because there are queued
-                        // keys, we need to move the cursor back to the correct place, and
-                        // ignore where validation put the cursor because the queued keys
-                        // will be inserted in the wrong place.
-                        SetCursorPosition(insertionPoint);
-                        Insert('\n');
+                        _discardPasteOnNextRead = true;
+                        LastPasteDecision = "StopValidation";
+                        LastPasteDiagnostic = "editor command validation failed";
+                        RecordPasteStop();
                     }
                     _statusLinePrompt = "";
                     _statusBuffer.Append(errorMessage);
@@ -388,6 +436,12 @@ namespace Microsoft.PowerShell
             // Clear the prediction view if there is one.
             _prediction.ActiveView.Clear(cursorAtEol: true);
 
+            LastAcceptedInputWasNoOperation = _parseErrors != null && _parseErrors.Length == 0 &&
+                _tokens != null && PasteExecutionClassifier.IsNoOperation(_tokens);
+            _uncheckedPastePendingAtSubmission = _processingUncheckedPasteLine &&
+                _queuedKeys.Any(k => k.PasteText != null && k.PasteBypassErrors);
+            _pasteInputPendingAtSubmission = _queuedKeys.Count > 0 || _console.KeyAvailable;
+            _blockPastePendingAtSubmission = _blockPasteInBuffer && LineIsMultiLine();
             _console.Write("\n");
             _inputAccepted = true;
             return true;

@@ -807,6 +807,29 @@ namespace Test
         }
 
         [SkippableFact]
+        public void HistorySearchFromEmptyBufferMovesCursorToEnd()
+        {
+            TestSetup(KeyMode.Cmd,
+                      new KeyHandler("UpArrow", PSConsoleReadLine.HistorySearchBackward),
+                      new KeyHandler("DownArrow", PSConsoleReadLine.HistorySearchForward));
+
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {HistorySearchCursorMovesToEnd = false});
+            SetHistory("echo foo", "echo longer");
+            Test("", Keys(
+                _.UpArrow, CheckThat(() => { AssertLineIs("echo longer"); AssertCursorLeftIs(11); }),
+                _.UpArrow, CheckThat(() => { AssertLineIs("echo foo"); AssertCursorLeftIs(8); }),
+                _.DownArrow, CheckThat(() => { AssertLineIs("echo longer"); AssertCursorLeftIs(11); }),
+                _.DownArrow, CheckThat(() => { AssertLineIs(""); AssertCursorLeftIs(0); })));
+
+            // An empty prefix in a nonempty buffer is not an empty-buffer recall.
+            SetHistory("echo foo");
+            Test("draft", Keys(
+                "draft", _.Home,
+                _.UpArrow, CheckThat(() => { AssertLineIs("echo foo"); AssertCursorLeftIs(0); }),
+                _.DownArrow, CheckThat(() => { AssertLineIs("draft"); AssertCursorLeftIs(0); })));
+        }
+
+        [SkippableFact]
         public void HistorySearchCursorMovesToEnd()
         {
             TestSetup(KeyMode.Cmd,

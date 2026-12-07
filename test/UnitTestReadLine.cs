@@ -503,7 +503,8 @@ namespace Test
         }
 
         [ExcludeFromCodeCoverage]
-        private void Test(string expectedResult, object[] items, bool resetCursor, string prompt, bool mustDing)
+        private void Test(string expectedResult, object[] items, bool resetCursor, string prompt, bool mustDing,
+            bool lastRunStatus = true)
         {
             if (resetCursor)
             {
@@ -516,7 +517,7 @@ namespace Test
             var result = PSConsoleReadLine.ReadLine(
                 runspace: null,
                 engineIntrinsics: null,
-                lastRunStatus: true);
+                lastRunStatus: lastRunStatus);
 
             if (_console.validationFailure != null)
             {
@@ -586,18 +587,21 @@ namespace Test
             {
                 AddToHistoryHandler               = PSConsoleReadLineOptions.DefaultAddToHistoryHandler,
                 AnsiEscapeTimeout                 = 0,
-                BellStyle                         = PSConsoleReadLineOptions.DefaultBellStyle,
-                CompletionQueryItems              = PSConsoleReadLineOptions.DefaultCompletionQueryItems,
-                ContinuationPrompt                = PSConsoleReadLineOptions.DefaultContinuationPrompt,
+                BellStyle                         = BellStyle.Audible,
+                CompletionQueryItems              = 100,
+                ContinuationPrompt                = ">> ",
                 DingDuration                      = 1,  // Make tests virtually silent when they ding
                 DingTone                          = 37, // Make tests virtually silent when they ding
                 EnableScreenReaderMode            = ScreenReaderModeEnabled,
-                ExtraPromptLineCount              = PSConsoleReadLineOptions.DefaultExtraPromptLineCount,
+                ExtraPromptLineCount              = 0,
                 HistoryNoDuplicates               = PSConsoleReadLineOptions.DefaultHistoryNoDuplicates,
                 HistorySaveStyle                  = HistorySaveStyle.SaveNothing,
                 HistorySearchCaseSensitive        = PSConsoleReadLineOptions.DefaultHistorySearchCaseSensitive,
                 HistorySearchCursorMovesToEnd     = PSConsoleReadLineOptions.DefaultHistorySearchCursorMovesToEnd,
-                MaximumHistoryCount               = PSConsoleReadLineOptions.DefaultMaximumHistoryCount,
+                IgnoreEmptyCommands               = false,
+                MaximumHistoryCount               = 4096,
+                PredictionSource                  = PredictionSource.None,
+                PredictionViewStyle               = PredictionViewStyle.InlineView,
                 MaximumKillRingCount              = PSConsoleReadLineOptions.DefaultMaximumKillRingCount,
                 ShowToolTips                      = PSConsoleReadLineOptions.DefaultShowToolTips,
                 WordDelimiters                    = PSConsoleReadLineOptions.DefaultWordDelimiters,

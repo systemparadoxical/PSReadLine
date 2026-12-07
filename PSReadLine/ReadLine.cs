@@ -91,7 +91,291 @@ namespace Microsoft.PowerShell
             return runspace?.ConnectionInfo != null;
         }
 
+        // Unframed terminal input has no reliable paste boundary. If cancellation
+        // or a failed submission occurs with typeahead, discard the remaining
+        // burst rather than allowing subsequent Enter keys to execute it.
+        private bool _pasteInputPendingAtSubmission;
+        private bool _blockPasteInBuffer;
+        private bool _blockPastePendingAtSubmission;
+        private bool _blockPasteRecoveryPending;
+        private bool _uncheckedPastePendingAtSubmission;
+        private bool _processingUncheckedPasteLine;
+        private volatile bool _discardPasteOnNextRead;
+        private bool _prioritizedPasteCancel;
+        private const int PasteCancellationQuietMilliseconds = 150;
+
+        // Snapshot only for a submission which actually has pending input.
+        // The console host wrapper supplies the engine history and ErrorRecord
+        // references. Hosts using the original ReadLine overload retain the
+        // original fail-closed behavior when this evidence is unavailable.
+        private sealed class PasteSubmissionSnapshot
+        {
+            internal Guid RunspaceId;
+            internal string Command;
+            internal long HistoryId;
+            internal object[] Errors;
+            internal CommandInfo IgnoreCmdlet;
+            internal bool? NativeErrorPreference;
+            internal CommandInfo NativeCommand;
+        }
+
+        private PasteSubmissionSnapshot _pasteSubmissionSnapshot;
+
+        public static bool HasPendingPasteSubmission => _singleton._pasteInputPendingAtSubmission ||
+            _singleton._blockPastePendingAtSubmission;
+
+        // Presentation hint for prompt functions. Do not change the host's $?
+        // or pretend an ignored (unsubmitted) Enter executed successfully.
+        public static bool LastAcceptedInputWasNoOperation { get; private set; }
+
+        // Local diagnostic only; never include command text, error messages or clipboard contents.
+        public static string LastPasteDecision { get; private set; } = "None";
+        public static string LastPasteDiagnostic { get; private set; } = "";
+        // Keep decision and evidence together, and retain the most recent stop
+        // even when pasted diagnostic queries themselves produce a new outcome.
+        public static string LastPasteOutcome => LastPasteDecision + "; " + LastPasteDiagnostic;
+        public static string LastPasteStopDiagnostic { get; private set; } = "";
+
+        private SuspendedPaste _suspendedPaste;
+        private Guid? _suspendedPasteRunspace;
+        private const string PasteStopNotice = "Paste stopped; no recoverable input.";
+
+        private string GetPasteStopNotice()
+        {
+            var paste = _suspendedPaste;
+            if (paste == null) return PasteStopNotice;
+            var statements = paste.StatementCount;
+            string count = statements.HasValue ? $", {statements.Value} statements" : ", statements unknown";
+            if (paste.ReviewOnly)
+                return $"Block paste failed: original {paste.LineCount} lines{count} retained; may have executed. Ctrl+Alt+V: review.";
+            return $"Paste stopped: {paste.LineCount} lines{count} retained. Ctrl+Alt+V: edit." +
+                (paste.CanResume ? " Ctrl+Alt+R: resume." : " Review required.");
+        }
+
+        private void ForgetSuspendedPaste()
+        {
+            _suspendedPaste = null;
+            _suspendedPasteRunspace = null;
+        }
+
+        private void RetainBlockForReview(string text, Guid? runspaceId)
+        {
+            ForgetSuspendedPaste();
+            if (!string.IsNullOrEmpty(text) && text.Length <= SuspendedPaste.Capture.MaxChars)
+            {
+                _suspendedPaste = new SuspendedPaste(text, reviewOnly: true);
+                _suspendedPasteRunspace = runspaceId;
+            }
+            _blockPasteRecoveryPending = true;
+            // Drain any typeahead without mixing it into the original block.
+            _discardPasteOnNextRead = true;
+            RecordPasteStop();
+        }
+
+        private void CompletePasteStop()
+        {
+            _suspendedPasteRunspace = _runspace?.InstanceId;
+            var paste = _suspendedPaste;
+            LastPasteStopDiagnostic += paste == null ? "; recoverable=False"
+                : $"; recoverable=True; retainedLines={paste.LineCount}; retainedStatements={paste.StatementCount}; reviewOnly={paste.ReviewOnly}";
+            if (_statusIsErrorMessage)
+            {
+                _pasteStopNoticePending = false;
+                _statusBuffer.Append(" ").Append(GetPasteStopNotice());
+                Render(force: true);
+            }
+            else
+            {
+                ShowPasteStopNotice();
+            }
+        }
+        private bool _pasteStopNoticePending;
+        private bool _showingPasteStopNotice;
+
+        private static void RecordPasteStop()
+        {
+            LastPasteStopDiagnostic = LastPasteOutcome;
+            _singleton._pasteStopNoticePending = true;
+        }
+
+        private void ShowPasteStopNotice()
+        {
+            if (!_pasteStopNoticePending) return;
+            _pasteStopNoticePending = false;
+            if (_statusLinePrompt != null) return;
+            _statusLinePrompt = GetPasteStopNotice();
+            _showingPasteStopNotice = true;
+            Render(force: true);
+        }
+
+        private void DismissPasteStopNotice(bool render)
+        {
+            if (!_showingPasteStopNotice) return;
+            _showingPasteStopNotice = false;
+            ClearStatusMessage(render);
+        }
+
+        public static void ReportPasteEvidenceFailure(string stage, string exceptionType)
+        {
+            LastPasteDiagnostic = stage + ": " + exceptionType;
+        }
+
+        public static void RememberPasteSubmission(Runspace runspace, string command,
+            HistoryInfo previousHistory, object[] errors, CommandInfo ignoreCmdlet,
+            bool? nativeErrorPreference, CommandInfo nativeCommand)
+        {
+            _singleton._pasteSubmissionSnapshot = null;
+            if (!HasPendingPasteSubmission || runspace == null || errors == null) return;
+            _singleton._pasteSubmissionSnapshot = new PasteSubmissionSnapshot
+            {
+                RunspaceId = runspace.InstanceId,
+                Command = command,
+                HistoryId = previousHistory?.Id ?? 0,
+                Errors = (object[])errors.Clone(),
+                IgnoreCmdlet = ignoreCmdlet,
+                NativeErrorPreference = nativeErrorPreference,
+                NativeCommand = nativeCommand
+            };
+        }
+
+        public static void AssessPasteSubmission(Runspace runspace, bool? lastRunStatus,
+            HistoryInfo history, object[] errors, int? nativeExitCode)
+        {
+            var snapshot = _singleton._pasteSubmissionSnapshot;
+            _singleton._pasteSubmissionSnapshot = null;
+            if (!HasPendingPasteSubmission || snapshot == null || runspace == null ||
+                snapshot.RunspaceId != runspace.InstanceId)
+                return; // ReadLine's existing fallback handles false status.
+
+            var decision = PasteExecutionClassifier.Classify(snapshot.Command,
+                snapshot.HistoryId, lastRunStatus, history, snapshot.Errors, errors,
+                snapshot.IgnoreCmdlet, snapshot.NativeErrorPreference, snapshot.NativeCommand, nativeExitCode);
+            LastPasteDecision = decision.ToString();
+            LastPasteDiagnostic = $"status={lastRunStatus}; history={history?.Id}; previous={snapshot.HistoryId}; " +
+                $"fresh={PasteExecutionClassifier.IsFreshHistory(snapshot.Command, snapshot.HistoryId, history)}; " +
+                $"state={history?.ExecutionStatus}; errorsBefore={snapshot.Errors?.Length}; errorsAfter={errors?.Length}; " +
+                $"nativePreference={snapshot.NativeErrorPreference}; nativeResolved={snapshot.NativeCommand is ApplicationInfo}; exit={nativeExitCode}";
+            if (errors != null && errors.Length > 0)
+            {
+                var latest = errors[0] is PSObject wrapped ? wrapped.BaseObject : errors[0];
+                if (latest is ErrorRecord record)
+                    LastPasteDiagnostic += $"; latest={record.Exception?.GetType().Name}/{record.CategoryInfo.Category}" +
+                        $"; errorHistory={record.InvocationInfo?.HistoryId}; invocationType={record.InvocationInfo?.MyCommand?.CommandType}";
+            }
+            // The unchecked override belongs to this clipboard burst, not the
+            // session. A positively identified host interruption still cancels.
+            if (_singleton._blockPastePendingAtSubmission && !_singleton._pasteInputPendingAtSubmission)
+            {
+                // Host history is for the whole submission, not each statement.
+                // Preserve the original for review, never infer an execution checkpoint.
+                if (PasteExecutionClassifier.ShouldDiscard(decision))
+                    _singleton.RetainBlockForReview(snapshot.Command, snapshot.RunspaceId);
+            }
+            else if (_singleton._uncheckedPastePendingAtSubmission &&
+                decision != PasteExecutionClassifier.Decision.StopInterrupted)
+            {
+                LastPasteDecision = "ContinueUnchecked";
+                LastPasteDiagnostic += "; classified=" + decision;
+            }
+            else if (PasteExecutionClassifier.ShouldDiscard(decision))
+            {
+                _singleton._discardPasteOnNextRead = true;
+                RecordPasteStop();
+            }
+
+            // We've classified this particular submission. Do not let the old
+            // one-bit fallback override an explicitly permitted continuation.
+            _singleton._pasteInputPendingAtSubmission = false;
+            _singleton._blockPastePendingAtSubmission = false;
+        }
+
+        private void DrainCancelledPaste(bool retain = false)
+        {
+            // The reader thread owns the input queue during this operation.
+            // Retain only literal text, never executable key bindings.
+            var capture = retain ? new SuspendedPaste.Capture() : null;
+            if (capture != null)
+                foreach (var key in _queuedKeys) capture.Add(key);
+            _queuedKeys.Clear();
+            if (retain) ForgetSuspendedPaste();
+            var quiet = Stopwatch.StartNew();
+            while (true)
+            {
+                if (_closingWaitHandle.WaitOne(0) || _cancelReadCancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                bool consumed = false;
+                if (_console.KeyAvailable)
+                {
+                    _charMap.ProcessKey(_console.ReadKey());
+                    consumed = true;
+                }
+                while (_charMap.KeyAvailable)
+                {
+                    var key = PSKeyInfo.FromConsoleKeyInfo(_charMap.ReadKey());
+                    capture?.Add(key);
+                    consumed = true;
+                }
+
+                if (consumed || _charMap.InEscapeSequence)
+                {
+                    quiet.Restart();
+                }
+                else if (quiet.ElapsedMilliseconds >= PasteCancellationQuietMilliseconds)
+                {
+                    if (capture != null) _suspendedPaste = capture.Finish();
+                    return;
+                }
+
+                if (!consumed)
+                {
+                    Thread.Sleep(5);
+                }
+            }
+        }
+
         private void ReadOneOrMoreKeys()
+        {
+            _prioritizedPasteCancel = false;
+            if (_discardPasteOnNextRead)
+            {
+                _discardPasteOnNextRead = false;
+                bool blockReview = _blockPasteRecoveryPending;
+                _blockPasteRecoveryPending = false;
+                bool retain = _pasteStopNoticePending && !blockReview && LastPasteDecision != "StopInterrupted";
+                DrainCancelledPaste(retain);
+                if (_closingWaitHandle.WaitOne(0) || _cancelReadCancellationToken.IsCancellationRequested)
+                {
+                    // ReadKey expects a dummy key when the host cancels its read.
+                    _queuedKeys.Enqueue(Keys.CtrlC);
+                    return;
+                }
+                if (_pasteStopNoticePending)
+                {
+                    if (!retain && !blockReview) ForgetSuspendedPaste();
+                    // Wake the foreground editor now, rather than blocking
+                    // for another physical key before showing the counts.
+                    _queuedKeys.Enqueue(PSKeyInfo.PasteDrainComplete());
+                    return;
+                }
+            }
+
+            ReadOneOrMoreKeysCore();
+
+            // Ctrl+C must not wait behind already decoded pasted Enter keys.
+            // Ordinary Ctrl+C (no typeahead) retains its usual key binding.
+            if ((_queuedKeys.Count > 1 || _console.KeyAvailable) &&
+                _queuedKeys.Any(k => k.Equals(Keys.CtrlC)))
+            {
+                DrainCancelledPaste();
+                _prioritizedPasteCancel = true;
+                _queuedKeys.Enqueue(Keys.CtrlC);
+            }
+        }
+
+        private void ReadOneOrMoreKeysCore()
         {
             _readkeyStopwatch.Restart();
             while (_console.KeyAvailable)
@@ -328,6 +612,11 @@ namespace Microsoft.PowerShell
                 // line to be restored next time ReadLine is called, clear the buffer and throw an
                 // exception so we can return an empty string.
                 _singleton._queuedKeys.Dequeue();
+                if (_singleton._queuedKeys.Any(k => k.PasteText != null))
+                {
+                    _singleton._queuedKeys.Clear();
+                    _singleton._discardPasteOnNextRead = true;
+                }
                 _singleton.SaveCurrentLine();
                 _singleton._getNextHistoryIndex = _singleton._history.Count;
                 _singleton._current = 0;
@@ -409,6 +698,33 @@ namespace Microsoft.PowerShell
                 catch {}
             }
 
+            // A command interrupted by the host may never deliver Ctrl+C to
+            // PSReadLine itself. Fail closed when a submission with pending
+            // typeahead reports failure. A null status is not evidence of failure.
+            if (_singleton._pasteInputPendingAtSubmission && lastRunStatus == false)
+            {
+                if (_singleton._uncheckedPastePendingAtSubmission)
+                    LastPasteDecision = "ContinueUncheckedNoEvidence";
+                else
+                {
+                    _singleton._discardPasteOnNextRead = true;
+                    LastPasteDecision = "StopNoEvidence";
+                    LastPasteDiagnostic = "status=False; no matching submission evidence";
+                    RecordPasteStop();
+                }
+            }
+            if (_singleton._blockPastePendingAtSubmission && !_singleton._pasteInputPendingAtSubmission &&
+                lastRunStatus == false && _singleton._runspace?.InstanceId == runspace?.InstanceId)
+            {
+                LastPasteDecision = "StopBlockNoEvidence";
+                LastPasteDiagnostic = "status=False; original block retained for review only";
+                _singleton.RetainBlockForReview(_singleton._acceptedCommandLine, runspace?.InstanceId);
+            }
+            _singleton._blockPastePendingAtSubmission = false;
+            _singleton._pasteInputPendingAtSubmission = false;
+            _singleton._uncheckedPastePendingAtSubmission = false;
+            _singleton._pasteSubmissionSnapshot = null;
+
             if (lastRunStatus.HasValue)
             {
                 _singleton.ReportExecutionStatus(lastRunStatus.Value);
@@ -433,6 +749,7 @@ namespace Microsoft.PowerShell
                 {
                     // Console is either exiting or the cancellation of ReadLine has been requested
                     // by a custom PSHost implementation.
+                    LastAcceptedInputWasNoOperation = false;
                     return "";
                 }
                 catch (ExitException)
@@ -464,6 +781,29 @@ namespace Microsoft.PowerShell
                     {
                         e = e.InnerException;
                     }
+                    // Avoid printing into the old suggestion list. Use its
+                    // recorded extent only when coordinates still agree.
+                    try
+                    {
+                        var previous = _singleton._previousRender;
+                        if (previous != null && previous.lines != null &&
+                            previous.bufferWidth == console.BufferWidth &&
+                            previous.bufferHeight == console.BufferHeight &&
+                            previous.cursorTop == console.CursorTop &&
+                            previous.cursorLeft == console.CursorLeft)
+                        {
+                            int rows = 0;
+                            foreach (var line in previous.lines)
+                                rows += line.PhysicalLineCount(console.BufferWidth, _singleton._initialX, out _);
+                            int bottom = Math.Max(console.CursorTop, previous.initialY + rows - 1);
+                            if (bottom < console.BufferHeight)
+                                console.SetCursorPosition(0, bottom);
+                        }
+                        console.Write(VTColorUtils.AnsiReset);
+                        console.WriteLine("");
+                    }
+                    catch { /* Crash reporting must survive console failures. */ }
+
                     var oldColor = console.ForegroundColor;
                     console.ForegroundColor = ConsoleColor.Red;
                     console.WriteLine(PSReadLineResources.OopsAnErrorMessage1);
@@ -556,8 +896,27 @@ namespace Microsoft.PowerShell
 
                 try
                 {
+                    if (!_discardPasteOnNextRead) ShowPasteStopNotice();
                     var key = ReadKey();
-                    ProcessOneKey(key, _dispatchTable, ignoreIfNoAction: false, arg: null);
+                    if (key.IsPasteDrainComplete)
+                    {
+                        CompletePasteStop();
+                        continue;
+                    }
+                    DismissPasteStopNotice(render: true);
+                    if (_prioritizedPasteCancel && key.Equals(Keys.CtrlC))
+                    {
+                        _prioritizedPasteCancel = false;
+                        CancelLine();
+                    }
+                    else if (key.PasteText != null)
+                    {
+                        ProcessQueuedPasteLine(key);
+                    }
+                    else
+                    {
+                        ProcessOneKey(key, _dispatchTable, ignoreIfNoAction: false, arg: null);
+                    }
                 }
                 catch (LineAcceptedException)
                 {
@@ -754,6 +1113,7 @@ namespace Microsoft.PowerShell
         {
             _engineIntrinsics = engineIntrinsics;
             _runspace = runspace;
+            if (_suspendedPasteRunspace != runspace?.InstanceId) ForgetSuspendedPaste();
 
             // The directory separator to be used for tab completion may change depending on
             // whether we are working with a remote Runspace.
@@ -772,6 +1132,7 @@ namespace Microsoft.PowerShell
             }
 
             _buffer.Clear();
+            _blockPasteInBuffer = false;
             _edits = new List<EditItem>();
             _undoEditIndex = 0;
             _editGroupStart = -1;
@@ -791,6 +1152,7 @@ namespace Microsoft.PowerShell
             _previousRender.UpdateConsoleInfo(_console);
             _previousRender.initialY = _initialY;
             _statusIsErrorMessage = false;
+            DismissPasteStopNotice(render: false);
 
             _initialOutputEncoding = _console.OutputEncoding;
             _prediction.Reset();

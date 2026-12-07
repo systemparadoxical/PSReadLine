@@ -445,7 +445,29 @@ namespace Microsoft.PowerShell
         private int GenerateRender(string defaultColor)
         {
             var text = ParseInput();
-            _prediction.QueryForSuggestion(text);
+            // A multiline text selection and the prediction list are two
+            // competing screen regions. Dismiss predictions without issuing
+            // separate console writes at potentially stale coordinates.
+            // Edits can render before the input loop clears selection state.
+            // Use one validated range for newline detection and highlighting.
+            int selectionStart = -1;
+            int selectionEnd = -1;
+            if (_visualSelectionCommandCount > 0)
+            {
+                int start = Math.Min(_mark, _current);
+                int end = Math.Max(_mark, _current);
+                if (start >= 0 && end <= text.Length && end > start)
+                {
+                    selectionStart = start;
+                    selectionEnd = end;
+                }
+            }
+            bool selectedNewline = selectionStart >= 0 &&
+                text.IndexOf('\n', selectionStart, selectionEnd - selectionStart) >= 0;
+            if (selectedNewline)
+                _prediction.ActiveView.Reset();
+            else
+                _prediction.QueryForSuggestion(text);
 
             string color = defaultColor;
             string activeColor = string.Empty;
@@ -473,8 +495,21 @@ namespace Microsoft.PowerShell
                 {
                     if (inSelectedRegion)
                     {
-                        // Turn off inverse before end of line, turn on after continuation prompt
-                        _consoleBufferLines[currentLogicalLine].Append(VTColorUtils.AnsiReset);
+                        // Draw a selected newline as one highlighted blank cell
+                        // at the end of its logical line. This is render-only,
+                        // not a buffer character or a new cursor stop. Never
+                        // fill the last cell or wrap a line just for the marker.
+                        var line = _consoleBufferLines[currentLogicalLine];
+                        bool firstLine = currentLogicalLine == 0;
+                        var data = new RenderedLineData(line.ToString(), firstLine);
+                        int physicalLines = data.PhysicalLineCount(_console.BufferWidth, _initialX, out int lastWidth);
+                        int occupied = lastWidth + (firstLine && physicalLines == 1 ? _initialX : 0);
+                        if (occupied < _console.BufferWidth - 1)
+                        {
+                            line.Append(' ');
+                        }
+                        // Turn off selection before end of line; resume after prompt.
+                        line.Append(VTColorUtils.AnsiReset);
                     }
 
                     NextBufferLine(_consoleBufferLines, ref currentLogicalLine);
@@ -526,18 +561,6 @@ namespace Microsoft.PowerShell
                 Index = 0,
                 Color = defaultColor
             });
-
-            int selectionStart = -1;
-            int selectionEnd = -1;
-            if (_visualSelectionCommandCount > 0)
-            {
-                GetRegion(out int regionStart, out int regionLength);
-                if (regionLength > 0)
-                {
-                    selectionStart = regionStart;
-                    selectionEnd = selectionStart + regionLength;
-                }
-            }
 
             for (int i = 0; i < text.Length; i++)
             {
@@ -632,7 +655,8 @@ namespace Microsoft.PowerShell
                 inSelectedRegion = false;
             }
 
-            _prediction.ActiveView.RenderSuggestion(_consoleBufferLines, ref currentLogicalLine);
+            if (!selectedNewline)
+                _prediction.ActiveView.RenderSuggestion(_consoleBufferLines, ref currentLogicalLine);
             activeColor = string.Empty;
 
             if (_statusLinePrompt != null)
@@ -926,6 +950,20 @@ namespace Microsoft.PowerShell
             // Change the prompt color if the parsing error state changed.
             bool cursorMovedToInitialPos = RenderErrorPrompt(renderData, defaultColor);
 
+            // Erase obsolete physical rows before rendering, while the old
+            // coordinates are meaningful. Never scroll merely to clear rows.
+            int oldRows = 0, newRows = 0;
+            foreach (var line in _previousRender.lines)
+                oldRows += line.PhysicalLineCount(bufferWidth, _initialX, out _);
+            foreach (var line in renderData.lines)
+                newRows += line.PhysicalLineCount(bufferWidth, _initialX, out _);
+            if (oldRows > newRows)
+            {
+                _console.Write(VTColorUtils.AnsiReset);
+                _console.Write(defaultColor);
+                WriteBlankLines(_initialY + newRows, oldRows - newRows);
+            }
+
             // Calculate what to render and where to start the rendering.
             CalculateWhereAndWhatToRender(cursorMovedToInitialPos, renderData, out LineInfoForRendering lineInfoForRendering);
 
@@ -990,48 +1028,17 @@ namespace Microsoft.PowerShell
 
                 if (lenToClear > 0)
                 {
-                    UpdateColorsIfNecessary(defaultColor);
+                    // A previous line may end in inverse-video selection or
+                    // prediction colors. Clear stale cells using explicit
+                    // default colors, not the cached pre-line color state.
+                    _console.Write(VTColorUtils.AnsiReset);
+                    _console.Write(defaultColor);
+                    activeColor = defaultColor;
                     _console.Write(Spaces(lenToClear));
                 }
             }
 
             UpdateColorsIfNecessary(defaultColor);
-
-            // The last logical line is shorter than our previous render? Clear them.
-            for (int currentLines = physicalLine; currentLines < previousPhysicalLine;)
-            {
-                _console.SetCursorPosition(0, _initialY + currentLines);
-
-                currentLines++;
-                if (currentLines == previousPhysicalLine)
-                {
-                    _console.Write(Spaces(lenPrevLastLine));
-                }
-                else
-                {
-                    _console.BlankRestOfLine();
-                }
-            }
-
-            // Fewer logical lines than our previous render? Clear them.
-            for (int line = previousLogicalLine; line < previousRenderLines.Length; line++)
-            {
-                if (line > previousLogicalLine || logicalLineStartIndex < renderLines.Length)
-                {
-                    // For the first of the remaining previous logical lines, if we didn't actually
-                    // render anything for the current logical lines, then the cursor is already at
-                    // the beginning of the right physical line that should be cleared, and thus no
-                    // need to write a new line in such case.
-                    // In other cases, we need to write a new line to get the cursor to the correct
-                    // physical line.
-
-                    _console.Write("\n");
-                }
-
-                // No need to write new line if all we need is to clear the extra previous render.
-                int lineCount = previousRenderLines[line].PhysicalLineCount(bufferWidth, _initialX, out _);
-                WriteBlankLines(lineCount);
-            }
 
             // If we counted pseudo physical lines, deduct them to get the real physical line counts
             // before updating '_initialY'.
@@ -1101,10 +1108,14 @@ namespace Microsoft.PowerShell
                 // First update '_current' to the index of the first character that appears on the line 0,
                 // then we call 'ConvertOffsetToPoint' again to get the right cursor position to use.
                 point.X = point.Y = 0;
-                _current = ConvertLineAndColumnToOffset(point);
+                int visibleOffset = ConvertLineAndColumnToOffset(point);
+                // The inverse lookup can return -1 for an offscreen origin.
+                _current = visibleOffset >= 0 ? visibleOffset : _buffer.Length;
                 point = ConvertOffsetToPoint(_current);
             }
 
+            point.Y = Math.Clamp(point.Y, 0, bufferHeight - 1);
+            point.X = Math.Clamp(point.X, 0, bufferWidth - 1);
             _console.SetCursorPosition(point.X, point.Y);
             _console.CursorVisible = true;
 
@@ -1366,6 +1377,7 @@ namespace Microsoft.PowerShell
             // This lets us re-use the logic in the screen reader rendering implementation
             // where the status line is added to the buffer without modifying the local state.
             buffer ??= _buffer;
+            offset = Math.Clamp(offset, 0, buffer.Length);
 
             int x = _initialX;
             int y = _initialY;

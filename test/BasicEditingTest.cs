@@ -328,6 +328,147 @@ namespace Test
         }
 
         [SkippableFact]
+        public void PasteStopNoticeIsTransient()
+        {
+            TestSetup(KeyMode.Cmd);
+            var pending = typeof(PSConsoleReadLine).GetField("_pasteStopNoticePending",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            pending.SetValue(_psrlInstance, true);
+            try
+            {
+                Test("echo ok", Keys(
+                    CheckThat(() => AssertScreenIs(2, NextLine,
+                        TokenClassification.None, "Paste stopped; no recoverable input.")),
+                    "echo ok",
+                    CheckThat(() => AssertScreenIs(2, TokenClassification.Command, "echo",
+                        TokenClassification.None, " ok"))));
+            }
+            finally
+            {
+                pending.SetValue(_psrlInstance, false);
+            }
+        }
+
+        [SkippableFact]
+        public void RecoverAndResumeStoppedPaste()
+        {
+            TestSetup(KeyMode.Cmd);
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var type = typeof(PSConsoleReadLine);
+            var pending = type.GetField("_pasteInputPendingAtSubmission", flags);
+            var queued = (System.Collections.Generic.Queue<PSKeyInfo>)type.GetField("_queuedKeys", flags).GetValue(_psrlInstance);
+            var retained = type.GetField("_suspendedPaste", flags);
+            var notice = type.GetField("_statusLinePrompt", flags);
+            var recoverChord = ConsoleKeyChordConverter.Convert("Ctrl+Alt+v")[0];
+            var resumeChord = ConsoleKeyChordConverter.Convert("Ctrl+Alt+r")[0];
+
+            void SimulateFailedSubmission(string remainder)
+            {
+                Test("throw 'failure'", Keys("throw 'failure'"));
+                pending.SetValue(_psrlInstance, true);
+                foreach (char c in remainder)
+                    queued.Enqueue(c == '\n' ? Microsoft.PowerShell.Keys.Enter : PSKeyInfo.From(c));
+            }
+
+            const string text = "echo first\n\necho second";
+            try
+            {
+                SimulateFailedSubmission(text);
+                Test(text, Keys(
+                    CheckThat(() => {
+                        Assert.Contains("3 lines, 2 statements retained", (string)notice.GetValue(_psrlInstance));
+                        Assert.Equal(text, ((SuspendedPaste)retained.GetValue(_psrlInstance)).Text);
+                    }),
+                    recoverChord,
+                    CheckThat(() => {
+                        AssertLineIs(text);
+                        Assert.Null(retained.GetValue(_psrlInstance));
+                    }),
+                    _.Enter), resetCursor: true, prompt: null, mustDing: false, lastRunStatus: false);
+
+                PSConsoleReadLine.SetOptions(new SetPSReadLineOption { IgnoreEmptyCommands = true });
+                SimulateFailedSubmission(text);
+                Test("echo first", Keys(
+                    CheckThat(() => Assert.NotNull(retained.GetValue(_psrlInstance))),
+                    resumeChord,
+                    InputAcceptedNow), resetCursor: true, prompt: null, mustDing: false, lastRunStatus: false);
+                Test("echo second", Keys(_.Enter));
+                Assert.Null(retained.GetValue(_psrlInstance));
+            }
+            finally
+            {
+                queued.Clear();
+                retained.SetValue(_psrlInstance, null);
+                pending.SetValue(_psrlInstance, false);
+            }
+        }
+
+        [SkippableFact]
+        public void FailedBlockPasteCanBeReviewedButNotResumed()
+        {
+            TestSetup(KeyMode.Cmd);
+            const string text = "echo first\nthrow 'test'\necho last";
+            SetClipboardText(text);
+            var blockChord = ConsoleKeyChordConverter.Convert("Ctrl+Shift+v")[0];
+            var reviewChord = ConsoleKeyChordConverter.Convert("Ctrl+Alt+v")[0];
+            var resumeChord = ConsoleKeyChordConverter.Convert("Ctrl+Alt+r")[0];
+            Test(text, Keys(blockChord));
+            Assert.True(PSConsoleReadLine.HasPendingPasteSubmission);
+            Test(text, Keys(
+                CheckThat(() => Assert.Contains("reviewOnly=True", PSConsoleReadLine.LastPasteStopDiagnostic)),
+                resumeChord,
+                CheckThat(() => AssertLineIs("")),
+                reviewChord,
+                CheckThat(() => AssertLineIs(text))),
+                resetCursor: true, prompt: null, mustDing: false, lastRunStatus: false);
+            // Clear pending mock submission and any retained original.
+            Test("", Keys(_.Ctrl_c, InputAcceptedNow));
+        }
+
+        [SkippableFact]
+        public void AcceptedNoOperationIsAvailableToPrompt()
+        {
+            TestSetup(KeyMode.Cmd);
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption { IgnoreEmptyCommands = false });
+            Test("throw 'test'", Keys("throw 'test'"));
+            Assert.False(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("", Keys(_.Enter));
+            Assert.True(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("# comment", Keys("# comment"));
+            Assert.True(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("echo ok", Keys("echo ok"));
+            Assert.False(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+            Test("# comment", Keys("# comment"));
+            Test("", Keys(_.Ctrl_c, InputAcceptedNow));
+            Assert.False(PSConsoleReadLine.LastAcceptedInputWasNoOperation);
+        }
+
+        [SkippableFact]
+        public void IgnoreEmptyCommands()
+        {
+            TestSetup(KeyMode.Cmd);
+            Assert.True(PSConsoleReadLineOptions.DefaultIgnoreEmptyCommands);
+            Assert.False(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
+            Test("", Keys(_.Enter));
+
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {IgnoreEmptyCommands = true});
+            Assert.True(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
+            Test("echo ok", Keys(
+                _.Enter, CheckThat(() => AssertCursorLeftTopIs(0, 0)),
+                "   ", _.Enter, CheckThat(() => AssertCursorLeftTopIs(0, 0)),
+                _.Enter, "echo ok"));
+            Test("# comment", Keys("# comment"));
+            // Blank physical lines in a real command remain part of its text.
+            Test("Write-Output (\n\n42\n)", Keys(
+                "Write-Output (", _.Enter, _.Enter, "42", _.Enter, ")"));
+            Test("1\n\n2", Keys('1', _.Shift_Enter, _.Shift_Enter, '2'));
+
+            PSConsoleReadLine.SetOptions(new SetPSReadLineOption {IgnoreEmptyCommands = false});
+            Assert.False(PSConsoleReadLine.GetOptions().IgnoreEmptyCommands);
+            Test("", Keys(_.Enter));
+        }
+
+        [SkippableFact]
         public void AddLine()
         {
             TestSetup(KeyMode.Cmd);
