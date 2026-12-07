@@ -8,6 +8,110 @@ namespace Test
 {
     public partial class ReadLine
     {
+        // The mock does not emulate arbitrary terminal reflow. These cases
+        // explicitly supply the reflowed old display and cursor, including the
+        // unwanted selected tail observed in Windows Terminal.
+        private sealed class SelectionResizeConsole : TestConsole
+        {
+            private int _width;
+
+            internal SelectionResizeConsole(object keyboardLayout, int width)
+                : base(keyboardLayout, width, 1000)
+            {
+                _width = width;
+            }
+
+            public override int BufferWidth
+            {
+                get => _width == 0 ? base.BufferWidth : _width;
+                set => throw new NotSupportedException();
+            }
+
+            public override int WindowWidth
+            {
+                get => BufferWidth;
+                set => throw new NotSupportedException();
+            }
+
+            internal void Reflow(int width, string display, int cursorLeft, int cursorTop,
+                string selectionColor, int staleTailLeft = -1, int staleTailTop = 0)
+            {
+                _width = width;
+                Write("\x1b[0m");
+                Clear();
+                Write(display);
+                if (staleTailLeft >= 0)
+                {
+                    SetCursorPosition(staleTailLeft, staleTailTop);
+                    Write(selectionColor);
+                    BlankRestOfLine();
+                    Write("\x1b[0m");
+                }
+                SetCursorPosition(cursorLeft, cursorTop);
+            }
+        }
+
+        [SkippableFact]
+        public void SelectedNewlinesAcrossResize()
+        {
+            Skip.If(ScreenReaderModeEnabled, "Selection colors are not rendered in screen reader mode.");
+            var console = new SelectionResizeConsole(_, 24);
+            TestSetup(console, KeyMode.Cmd);
+            const string prompt = "0123456789>";
+            string continuation = PSConsoleReadLine.GetOptions().ContinuationPrompt;
+            string selection = PSConsoleReadLine.GetOptions().SelectionColor;
+            string reset = "\x1b[0m";
+            string display = prompt + selection + "asdf " + reset + "\n" +
+                continuation + selection + " " + reset + "\n" + continuation;
+            var promptColor = Tuple.Create(console.ForegroundColor, console.BackgroundColor);
+
+            Test("", Keys(
+                "asdf", _.Shift_Enter, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => AssertScreenIs(3, promptColor, prompt, Selected("asdf "), NextLine,
+                    promptColor, continuation, Selected(" "), NextLine, promptColor, continuation)),
+                CheckThat(() => console.Reflow(14, display, continuation.Length, 3, selection,
+                    staleTailLeft: 2, staleTailTop: 1)),
+                _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(4, promptColor, prompt, Selected("asdf "), NextLine,
+                        promptColor, continuation, Selected(" "), NextLine, promptColor, continuation);
+                    AssertCursorLeftTopIs(continuation.Length, 3);
+                }),
+                CheckThat(() => console.Reflow(10, display, continuation.Length, 3, selection)),
+                _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(4, promptColor, prompt, Selected("asdf "), NextLine,
+                        promptColor, continuation, Selected(" "), NextLine, promptColor, continuation);
+                    AssertCursorLeftTopIs(continuation.Length, 3);
+                }),
+                CheckThat(() => console.Reflow(24, display, continuation.Length, 2, selection)),
+                _.Ctrl_a,
+                CheckThat(() => {
+                    AssertScreenIs(3, promptColor, prompt, Selected("asdf "), NextLine,
+                        promptColor, continuation, Selected(" "), NextLine, promptColor, continuation);
+                    PSConsoleReadLine.GetBufferState(out string input, out int cursor);
+                    Assert.Equal("asdf\n\n", input);
+                    Assert.Equal(input.Length, cursor);
+                    AssertCursorLeftTopIs(continuation.Length, 2);
+                }),
+                _.Delete), prompt);
+
+            // The prompt itself wraps. No printable buffer character precedes
+            // the first selected newline; its marker must reappear when widened.
+            string emptyDisplay = prompt + selection + " " + reset + "\n" +
+                continuation + selection + " " + reset + "\n" + continuation;
+            Test("", Keys(_.Shift_Enter, _.Shift_Enter, _.Ctrl_a,
+                CheckThat(() => console.Reflow(10, emptyDisplay, continuation.Length, 3, selection)),
+                _.Ctrl_a,
+                CheckThat(() => AssertScreenIs(4, promptColor, prompt, Selected(" "), NextLine,
+                    promptColor, continuation, Selected(" "), NextLine, promptColor, continuation)),
+                CheckThat(() => console.Reflow(24, emptyDisplay, continuation.Length, 2, selection)),
+                _.Ctrl_a,
+                CheckThat(() => AssertScreenIs(3, promptColor, prompt, Selected(" "), NextLine,
+                    promptColor, continuation, Selected(" "), NextLine, promptColor, continuation)),
+                _.Delete), prompt);
+        }
+
         [SkippableFact]
         public void ClearScreen()
         {

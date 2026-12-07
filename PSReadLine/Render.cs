@@ -41,6 +41,12 @@ namespace Microsoft.PowerShell
             _isFirstLogicalLine = isFirstLogicalLine;
         }
 
+        internal int LastPhysicalLineWidth(int bufferWidth, int initialX)
+        {
+            int rows = PhysicalLineCount(bufferWidth, initialX, out int width);
+            return width + (_isFirstLogicalLine && rows == 1 ? initialX : 0);
+        }
+
         public int PhysicalLineCount(int bufferWidth, int initialX, out int lenLastPhysicalLine)
         {
             bool useCachedValues = bufferWidth == _bufferWidth && (!_isFirstLogicalLine || initialX == _initialX);
@@ -113,6 +119,7 @@ namespace Microsoft.PowerShell
         public int cursorTop;
         public int initialY;
         public bool errorPrompt;
+        public bool hasSelectedNewlines;
         public RenderedLineData[] lines;
 
         public void UpdateConsoleInfo(IConsole console)
@@ -165,7 +172,11 @@ namespace Microsoft.PowerShell
             errorPrompt = false
         };
         private int _initialX;
+        // Retain the original prompt column instead of repeatedly taking the
+        // modulo of an already wrapped coordinate when the window is resized.
+        private int _promptOriginColumn;
         private int _initialY;
+        private bool _renderingSelectedNewlines;
         private bool _waitingToRender;
         private bool _handlePotentialResizing;
 
@@ -411,18 +422,39 @@ namespace Microsoft.PowerShell
             _waitingToRender = false;
         }
 
+        private void RefreshSelectedNewlinesAfterResize()
+        {
+            if (Options.ScreenReaderModeEnabled || _waitingToRender ||
+                _visualSelectionCommandCount == 0 || !_previousRender.hasSelectedNewlines ||
+                _previousRender.bufferWidth == _console.BufferWidth)
+                return;
+
+            _handlePotentialResizing = true;
+            using var paused = _prediction.PauseQuery();
+            Render(force: true);
+        }
+
         private void ForceRender()
         {
             var defaultColor = VTColorUtils.DefaultColor;
+            bool widthChanged = _previousRender.bufferWidth != _console.BufferWidth;
+            bool hadSelectedNewlines = _previousRender.hasSelectedNewlines;
 
-            // Geneate a sequence of logical lines with escape sequences for coloring.
+            // Selection markers depend on the actual post-resize origin and
+            // width. Recover the old screen coordinates before generating the
+            // new render, rather than after making width-dependent decisions.
+            if (widthChanged)
+                _handlePotentialResizing = true;
+            RecomputeInitialCoords(isTextBufferUnchanged: false);
+
+            // Generate a sequence of logical lines with escape sequences for coloring.
             int logicalLineCount = GenerateRender(defaultColor);
 
             // Now write that out (and remember what we did so we can clear previous renders
             // and minimize writing more than necessary on the next render.)
 
             var renderLines = new RenderedLineData[logicalLineCount];
-            var renderData = new RenderData { lines = renderLines };
+            var renderData = new RenderData { lines = renderLines, hasSelectedNewlines = _renderingSelectedNewlines };
             for (var i = 0; i < logicalLineCount; i++)
             {
                 var line = _consoleBufferLines[i].ToString();
@@ -431,7 +463,8 @@ namespace Microsoft.PowerShell
 
             // And then do the real work of writing to the screen.
             // Rendering data is in reused
-            ReallyRender(renderData, defaultColor);
+            ReallyRender(renderData, defaultColor,
+                clearReflowedSelection: widthChanged && (hadSelectedNewlines || renderData.hasSelectedNewlines));
 
             // Cleanup some excess buffers, saving a few because we know we'll use them.
             var bufferCount = _consoleBufferLines.Count;
@@ -452,6 +485,7 @@ namespace Microsoft.PowerShell
             bool afterLastToken = false;
             int currentLogicalLine = 0;
             bool inSelectedRegion = false;
+            _renderingSelectedNewlines = false;
 
             void UpdateColorsIfNecessary(string newColor)
             {
@@ -471,22 +505,25 @@ namespace Microsoft.PowerShell
             {
                 if (charToRender == '\n')
                 {
+                    bool markerAtContinuation = false;
                     if (inSelectedRegion)
                     {
-                        // Draw a selected newline as one highlighted blank cell
-                        // at the end of its logical line. This is render-only,
-                        // not a buffer character or a new cursor stop. Never
-                        // fill the last cell or wrap a line just for the marker.
+                        _renderingSelectedNewlines = true;
+                        // A selected newline is one display-only cell. It may
+                        // occupy the last column: that wrap is already implied
+                        // by the logical newline. If text fills the entire row,
+                        // use the first blank continuation-prompt cell instead
+                        // of creating an extra physical row or overwriting text.
                         var line = _consoleBufferLines[currentLogicalLine];
-                        bool firstLine = currentLogicalLine == 0;
-                        var data = new RenderedLineData(line.ToString(), firstLine);
-                        int physicalLines = data.PhysicalLineCount(_console.BufferWidth, _initialX, out int lastWidth);
-                        int occupied = lastWidth + (firstLine && physicalLines == 1 ? _initialX : 0);
-                        if (occupied < _console.BufferWidth - 1)
+                        var data = new RenderedLineData(line.ToString(), currentLogicalLine == 0);
+                        if (data.LastPhysicalLineWidth(_console.BufferWidth, _initialX) < _console.BufferWidth)
                         {
                             line.Append(' ');
                         }
-                        // Turn off selection before end of line; resume after prompt.
+                        else
+                        {
+                            markerAtContinuation = Options.ContinuationPrompt.StartsWith(" ", StringComparison.Ordinal);
+                        }
                         line.Append(VTColorUtils.AnsiReset);
                     }
 
@@ -501,8 +538,21 @@ namespace Microsoft.PowerShell
 
                     if (Options.ContinuationPrompt.Length > 0)
                     {
-                        UpdateColorsIfNecessary(Options._continuationPromptColor);
-                        _consoleBufferLines[currentLogicalLine].Append(Options.ContinuationPrompt);
+                        // The prompt has its own colors, even when selection
+                        // continues across the logical newline.
+                        var next = _consoleBufferLines[currentLogicalLine];
+                        next.Append(VTColorUtils.AnsiReset).Append(Options._continuationPromptColor);
+                        activeColor = Options._continuationPromptColor;
+                        if (markerAtContinuation)
+                        {
+                            next.Append(Options.SelectionColor).Append(' ')
+                                .Append(VTColorUtils.AnsiReset).Append(Options._continuationPromptColor)
+                                .Append(Options.ContinuationPrompt, 1, Options.ContinuationPrompt.Length - 1);
+                        }
+                        else
+                        {
+                            next.Append(Options.ContinuationPrompt);
+                        }
                     }
 
                     if (inSelectedRegion)
@@ -770,7 +820,8 @@ namespace Microsoft.PowerShell
         /// We avoid re-rendering everything while editing if it's possible.
         /// This method attempts to find the first changed logical line and move the cursor to the right position for the subsequent rendering.
         /// </summary>
-        private void CalculateWhereAndWhatToRender(bool cursorMovedToInitialPos, RenderData renderData, out LineInfoForRendering lineInfoForRendering)
+        private void CalculateWhereAndWhatToRender(bool cursorMovedToInitialPos, RenderData renderData,
+            bool forceFullRedraw, out LineInfoForRendering lineInfoForRendering)
         {
             int bufferWidth = _console.BufferWidth;
             int bufferHeight = _console.BufferHeight;
@@ -786,7 +837,7 @@ namespace Microsoft.PowerShell
 
             bool hasToWriteAll = true;
 
-            if (renderLines.Length > 1)
+            if (renderLines.Length > 1 && !forceFullRedraw)
             {
                 // There are multiple logical lines, so it's possible the first N logical lines are not affected by the user's editing,
                 // in which case, we can skip rendering until reaching the first changed logical line.
@@ -897,7 +948,7 @@ namespace Microsoft.PowerShell
                         _console.Write(newPrompt);
                     }
 
-                    _initialX = _console.CursorLeft;
+                    _promptOriginColumn = _initialX = _console.CursorLeft;
                     _initialY = _console.CursorTop;
                     _previousRender = _initialPrevRender;
                 }
@@ -915,7 +966,7 @@ namespace Microsoft.PowerShell
             lineInfoForRendering.PseudoPhysicalLineOffset = pseudoPhysicalLineOffset;
         }
 
-        private void ReallyRender(RenderData renderData, string defaultColor)
+        private void ReallyRender(RenderData renderData, string defaultColor, bool clearReflowedSelection)
         {
             string activeColor = "";
             int bufferWidth = _console.BufferWidth;
@@ -930,8 +981,7 @@ namespace Microsoft.PowerShell
                 }
             }
 
-            // In case the buffer was resized
-            RecomputeInitialCoords(isTextBufferUnchanged: false);
+            // Initial coordinates were recovered before GenerateRender.
 
             // Make cursor invisible while we're rendering.
             _console.CursorVisible = false;
@@ -947,10 +997,15 @@ namespace Microsoft.PowerShell
             foreach (var line in renderData.lines)
                 newRows += line.PhysicalLineCount(bufferWidth, _initialX, out _);
             if (oldRows > newRows)
+            {
+                _console.Write(VTColorUtils.AnsiReset);
+                _console.Write(defaultColor);
                 WriteBlankLines(_initialY + newRows, oldRows - newRows);
+            }
 
             // Calculate what to render and where to start the rendering.
-            CalculateWhereAndWhatToRender(cursorMovedToInitialPos, renderData, out LineInfoForRendering lineInfoForRendering);
+            CalculateWhereAndWhatToRender(cursorMovedToInitialPos, renderData,
+                forceFullRedraw: clearReflowedSelection, out LineInfoForRendering lineInfoForRendering);
 
             RenderedLineData[] previousRenderLines = _previousRender.lines;
             int previousLogicalLine = lineInfoForRendering.PreviousLogicalLineIndex;
@@ -971,6 +1026,8 @@ namespace Microsoft.PowerShell
 
                 var lineData = renderLines[logicalLine];
                 _console.Write(lineData.Line);
+                // The generated line contains its own SGR sequences.
+                activeColor = string.Empty;
 
                 physicalLine += lineData.PhysicalLineCount(bufferWidth, _initialX, out int lenLastLine);
 
@@ -1011,8 +1068,22 @@ namespace Microsoft.PowerShell
                     }
                 }
 
-                if (lenToClear > 0)
+                if (clearReflowedSelection)
                 {
+                    // Windows Terminal can reflow selected trailing cells into
+                    // the rest of a physical row. Repaint the unused tail in
+                    // default colors. Never erase the following row when this
+                    // line exactly fills the terminal width.
+                    if (lineData.LastPhysicalLineWidth(bufferWidth, _initialX) < bufferWidth)
+                    {
+                        _console.Write(VTColorUtils.AnsiReset);
+                        UpdateColorsIfNecessary(defaultColor);
+                        _console.BlankRestOfLine();
+                    }
+                }
+                else if (lenToClear > 0)
+                {
+                    _console.Write(VTColorUtils.AnsiReset);
                     UpdateColorsIfNecessary(defaultColor);
                     _console.Write(Spaces(lenToClear));
                 }
@@ -1234,7 +1305,7 @@ namespace Microsoft.PowerShell
                         _console.Write(newPrompt);
                     }
 
-                    _initialX = _console.CursorLeft;
+                    _promptOriginColumn = _initialX = _console.CursorLeft;
                     _initialY = _console.CursorTop;
                     _previousRender = _initialPrevRender;
                 }
@@ -1249,7 +1320,7 @@ namespace Microsoft.PowerShell
                 // so we can use them to re-calculate the initial coordinates in this case.
 
                 // Recompute X from the buffer width:
-                _initialX %= _console.BufferWidth;
+                _initialX = _promptOriginColumn % _console.BufferWidth;
 
                 // Recompute Y from the cursor
                 _initialY = 0;
@@ -1285,7 +1356,7 @@ namespace Microsoft.PowerShell
                 }
 
                 // Recompute X from the buffer width:
-                _initialX %= _console.BufferWidth;
+                _initialX = _promptOriginColumn % _console.BufferWidth;
 
                 // Recompute Y from the cursor
                 _initialY = 0;
