@@ -75,6 +75,29 @@ namespace Test
         }
 
         [SkippableFact]
+        public void List_SelectedSuggestionCanBeShortened()
+        {
+            Skip.If(ScreenReaderModeEnabled, "List view is not supported in screen reader mode.");
+            TestSetup(KeyMode.Cmd);
+            using var disp = SetPrediction(PredictionSource.History, PredictionViewStyle.ListView);
+            const string command = "Set-PSReadLineOption -PredictionViewStyle ListView";
+            const string prefix = "Set-PSReadLineOption -";
+            SetHistory("Set-PSReadLineOption -BellStyle None", command);
+            foreach (var deleteKey in new[] { (ConsoleKeyInfo)_.Backspace, (ConsoleKeyInfo)_.Delete })
+            {
+                Test(prefix, Keys("Set-PS", _.DownArrow,
+                    CheckThat(() => AssertLineIs(command)),
+                    Enumerable.Repeat(_.Shift_LeftArrow, command.Length - prefix.Length),
+                    deleteKey, CheckThat(() => {
+                        AssertLineIs(prefix);
+                        PSConsoleReadLine.GetSelectionState(out int start, out int length);
+                        Assert.Equal(-1, start);
+                        Assert.Equal(-1, length);
+                    })));
+            }
+        }
+
+        [SkippableFact]
         public void List_RenderSuggestion_NoMatching_DefaultUpArrowDownArrow()
         {
             TestSetup(KeyMode.Cmd);

@@ -144,6 +144,12 @@ namespace Microsoft.PowerShell
                 _singleton.StartEditGroup();
             }
 
+            // Consume visual selection before changing the buffer and rendering.
+            // Do not change ordinary Emacs mark semantics outside visual selection.
+            bool hadSelection = _singleton._visualSelectionCommandCount > 0;
+            if (hadSelection)
+                _singleton._visualSelectionCommandCount = 0;
+
             var str = _singleton._buffer.ToString(start, length);
             _singleton.SaveEditItem(EditItemDelete.Create(str, start));
             _singleton._buffer.Remove(start, length);
@@ -157,6 +163,9 @@ namespace Microsoft.PowerShell
             {
                 _singleton._current = start;
             }
+
+            if (hadSelection)
+                _singleton._mark = _singleton._current;
 
             if (useEditGroup)
             {

@@ -325,6 +325,31 @@ namespace Test
         }
 
         [SkippableFact]
+        public void ReplaceSelectedTextBeforeRendering()
+        {
+            TestSetup(KeyMode.Cmd);
+            Test("echo ", Keys("echo abc", _.Shift_LeftArrow, _.Shift_LeftArrow,
+                _.Shift_LeftArrow, _.Backspace));
+            Test("echo ", Keys("echo abc", _.Shift_LeftArrow, _.Shift_LeftArrow,
+                _.Shift_LeftArrow, _.Delete));
+            Test("echo x", Keys("echo abc", _.Shift_LeftArrow, _.Shift_LeftArrow,
+                _.Shift_LeftArrow, 'x'));
+            const string before = "Invoke-Command -Session $session {\n    Get-FileShare | Where-Object Name -Match '^[A-Za-z]$'\n}";
+            const string selected = "Get-FileShare | Where-Object Name -Match '^[A-Za-z]$'";
+            const string after = "Invoke-Command -Session $session {\n    Get-SmbShare\n}";
+            SetClipboardText("Get-SmbShare");
+            Test(after, Keys(before, _.LeftArrow, _.LeftArrow,
+                Enumerable.Repeat(_.Shift_LeftArrow, selected.Length),
+                ConsoleKeyChordConverter.Convert("Ctrl+Shift+v")[0],
+                CheckThat(() => {
+                    AssertLineIs(after);
+                    PSConsoleReadLine.GetSelectionState(out int start, out int length);
+                    Assert.Equal(-1, start);
+                    Assert.Equal(-1, length);
+                })));
+        }
+
+        [SkippableFact]
         public void PasteUnchecked()
         {
             TestSetup(KeyMode.Cmd);

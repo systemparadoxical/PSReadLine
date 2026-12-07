@@ -448,12 +448,22 @@ namespace Microsoft.PowerShell
             // A multiline text selection and the prediction list are two
             // competing screen regions. Dismiss predictions without issuing
             // separate console writes at potentially stale coordinates.
-            bool selectedNewline = false;
+            // Edits can render before the input loop clears selection state.
+            // Use one validated range for newline detection and highlighting.
+            int selectionStart = -1;
+            int selectionEnd = -1;
             if (_visualSelectionCommandCount > 0)
             {
-                GetRegion(out int start, out int length);
-                selectedNewline = length > 0 && text.IndexOf('\n', start, length) >= 0;
+                int start = Math.Min(_mark, _current);
+                int end = Math.Max(_mark, _current);
+                if (start >= 0 && end <= text.Length && end > start)
+                {
+                    selectionStart = start;
+                    selectionEnd = end;
+                }
             }
+            bool selectedNewline = selectionStart >= 0 &&
+                text.IndexOf('\n', selectionStart, selectionEnd - selectionStart) >= 0;
             if (selectedNewline)
                 _prediction.ActiveView.Reset();
             else
@@ -551,18 +561,6 @@ namespace Microsoft.PowerShell
                 Index = 0,
                 Color = defaultColor
             });
-
-            int selectionStart = -1;
-            int selectionEnd = -1;
-            if (_visualSelectionCommandCount > 0)
-            {
-                GetRegion(out int regionStart, out int regionLength);
-                if (regionLength > 0)
-                {
-                    selectionStart = regionStart;
-                    selectionEnd = selectionStart + regionLength;
-                }
-            }
 
             for (int i = 0; i < text.Length; i++)
             {

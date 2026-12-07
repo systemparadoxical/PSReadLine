@@ -743,6 +743,29 @@ namespace Microsoft.PowerShell
                     {
                         e = e.InnerException;
                     }
+                    // Avoid printing into the old suggestion list. Use its
+                    // recorded extent only when coordinates still agree.
+                    try
+                    {
+                        var previous = _singleton._previousRender;
+                        if (previous != null && previous.lines != null &&
+                            previous.bufferWidth == console.BufferWidth &&
+                            previous.bufferHeight == console.BufferHeight &&
+                            previous.cursorTop == console.CursorTop &&
+                            previous.cursorLeft == console.CursorLeft)
+                        {
+                            int rows = 0;
+                            foreach (var line in previous.lines)
+                                rows += line.PhysicalLineCount(console.BufferWidth, _singleton._initialX, out _);
+                            int bottom = Math.Max(console.CursorTop, previous.initialY + rows - 1);
+                            if (bottom < console.BufferHeight)
+                                console.SetCursorPosition(0, bottom);
+                        }
+                        console.Write(VTColorUtils.AnsiReset);
+                        console.WriteLine("");
+                    }
+                    catch { /* Crash reporting must survive console failures. */ }
+
                     var oldColor = console.ForegroundColor;
                     console.ForegroundColor = ConsoleColor.Red;
                     console.WriteLine(PSReadLineResources.OopsAnErrorMessage1);
